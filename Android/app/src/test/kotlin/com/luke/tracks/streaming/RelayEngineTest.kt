@@ -46,6 +46,8 @@ internal class FakeRelay : RelayClient {
     /** Whether a command's 202 carries the new session (else only a later read or event does). */
     var answersWithRelay = true
     var ended: String? = null
+    /** Music Assistant takes plays and sends no audio, so no generation begins. */
+    var silent = false
 
     fun session(): TracksideRelaySession {
         if (ended != null) return TracksideRelaySession(id = "h1", speakerId = "o1", state = "ended", endedReason = ended, generation = generation, tier = tier)
@@ -60,7 +62,7 @@ internal class FakeRelay : RelayClient {
         failStart?.let { throw it }
         sent += "start:${request.tier}:${request.play?.items?.size ?: 0}"
         ended = null
-        if (request.play != null) { generation += 1; state = "playing" } else state = "ready"
+        if (request.play != null && !silent) { generation += 1; state = "playing" } else state = "ready"
         tier = request.tier
         return session()
     }
@@ -84,7 +86,7 @@ internal class FakeRelay : RelayClient {
     override suspend fun patch(speakerId: String, patch: TracksideSpeakerPatch): TracksideSpeakerCommand { sent += "patch"; return answer("patch") }
     override suspend fun play(speakerId: String, request: TracksideSpeakerPlayRequest): TracksideSpeakerCommand {
         sent += "play:${request.mode}:${request.items.size}"
-        if (request.mode == "replace") { generation += 1; state = "playing" }
+        if (request.mode == "replace" && !silent) { generation += 1; state = "playing" }
         return answer("play")
     }
     override suspend fun transfer(speakerId: String, to: String): TracksideSpeakerCommand { sent += "transfer:$to"; state = "paused"; return answer("transfer") }
@@ -342,6 +344,55 @@ class RelayEngineTest {
         }
         assertEquals("Your server couldn't start the stream.", said.single())
         assertEquals(RelayStatus.Phase.Failed, engine.status.value.phase)
+    }
+
+    @Test fun aSecondPlayBeforeAnyAudioKeepsTheGenerationThatWaitsForIt() = runTest {
+        val relay = FakeRelay().apply { silent = true }
+        val engine = engine(relay)
+        engine.play(SERVER, kept, preview, emptyMap())
+        runCurrent()
+        assertEquals("/api/v1/relay/h1/1/master.m3u8", engine.status.value.stream!!.hls)
+        engine.play(SERVER, kept, preview, emptyMap())
+        runCurrent()
+        // Nothing of the first play was heard: its generation is where the second's audio arrives.
+        assertEquals("/api/v1/relay/h1/1/master.m3u8", engine.status.value.stream!!.hls)
+        assertTrue(engine.status.value.wantsToPlay)
+    }
+
+    @Test fun aGenerationHeardIsNeverPlayedAgain() = runTest {
+        val relay = FakeRelay().apply { silent = true }
+        val engine = engine(relay)
+        engine.play(SERVER, kept, preview, emptyMap())
+        runCurrent()
+        val first = engine.status.value.stream!!
+        // Heard before the server's answer says the generation began.
+        engine.streamPlaying(first.url)
+        runCurrent()
+        relay.answersWithRelay = false
+        engine.play(SERVER, kept, preview, emptyMap())
+        runCurrent()
+        assertNull(engine.status.value.stream)
+    }
+
+    @Test fun noAudioAfterAPlaySaysMusicAssistantSentNone() = runTest {
+        val relay = FakeRelay().apply { silent = true }
+        val engine = engine(relay)
+        val said = mutableListOf<String>()
+        backgroundScope.launchCollect(engine) { said += it }
+        engine.play(SERVER, kept, preview, emptyMap())
+        runCurrent()
+        repeat(RelayEngine.MAX_ATTEMPTS + 1) {
+            engine.streamFailed(engine.status.value.stream!!.url, 404)
+            runCurrent()
+        }
+        assertEquals("Music Assistant didn't send any music. Your server's dashboard says why.", said.single())
+        assertEquals(RelayStatus.Phase.Failed, engine.status.value.phase)
+    }
+
+    @Test fun aPlayerThatNeverJoinedSaysMusicAssistantDidntConnect() {
+        assertEquals("Music Assistant didn't connect to this device. Your server's dashboard says why.", RelayWords.stalled(TracksideRelaySession.State.Starting))
+        assertNull(RelayWords.stalled(TracksideRelaySession.State.Playing))
+        assertEquals(3L, RelayStream.generationOf("/api/v1/relay/h1/3/master.m3u8"))
     }
 
     @Test fun movingToASpeakerStopsThePhone() = runTest {

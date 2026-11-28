@@ -508,7 +508,10 @@ class RelayPlayer(
             invalidateState()
         }
 
-        override fun onIsPlayingChanged(isPlaying: Boolean) = invalidateState()
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) loaded?.let(engine::streamPlaying)
+            invalidateState()
+        }
     }
 
     private fun Deferred<Unit>.asFuture(): ListenableFuture<*> {

@@ -93,7 +93,12 @@ data class RelayItem(
 )
 
 /** The generation the phone's player should be playing: its playlist, at the server in use. */
-data class RelayStream(val url: String, val hls: String, val attempt: Int = 0)
+data class RelayStream(val url: String, val hls: String, val attempt: Int = 0) {
+    companion object {
+        /** The generation a playlist path names (`.../relay/<session>/<generation>/master.m3u8`); 0 when it names none. */
+        fun generationOf(hls: String): Long = hls.substringBeforeLast('/').substringAfterLast('/').toLongOrNull() ?: 0
+    }
+}
 
 /** What the phone's relay player is doing, as an immutable snapshot. */
 data class RelayStatus(
@@ -173,6 +178,8 @@ class RelayEngine(
     private var session: TracksideRelaySession? = null
     private var speaker: TracksideSpeaker? = null
     private val retired = LinkedHashSet<String>()
+    /** Playlists the player has played audio from: begun, so over once moved on from. */
+    private val heard = LinkedHashSet<String>()
     private var preferredTier = TracksideRelaySession.Tier.LOSSLESS
     private var cellularAllowed = false
     private var serviceNames = emptyMap<String, String>()
@@ -613,12 +620,23 @@ class RelayEngine(
             if (stream.attempt >= MAX_ATTEMPTS) {
                 retireStream()
                 _status.value = _status.value.copy(wantsToPlay = false, phase = RelayStatus.Phase.Failed)
-                say(RelayWords.stream(status))
+                // A playlist that never had audio: Music Assistant sent none, which says more than the status does.
+                val silent = fresh != null && fresh.generation < RelayStream.generationOf(stream.hls)
+                say(RelayWords.stalled(fresh?.stateValue).takeIf { silent } ?: RelayWords.stream(status))
                 return@launch
             }
             if (status == null) delay(RETRY_MS * (stream.attempt + 1))
             val url2 = runCatching { withContext(io) { client.streamUrl(stream.hls, fresh = status == 401 || status == 403) } }.getOrNull() ?: return@launch
             if (_status.value.stream?.hls == stream.hls) _status.value = _status.value.copy(stream = RelayStream(url2, stream.hls, stream.attempt + 1))
+        }
+    }
+
+    /** The player is playing audio from [url]: its generation has begun. */
+    fun streamPlaying(url: String) {
+        scope.launch(work) {
+            val stream = _status.value.stream?.takeIf { it.url == url } ?: return@launch
+            heard += stream.hls
+            while (heard.size > 32) heard.remove(heard.first())
         }
     }
 
@@ -758,8 +776,11 @@ class RelayEngine(
                 runCatching { withContext(io) { client.session(id) } }.getOrNull()?.let { applySession(it, client) }
             }
             if (_status.value.wantsToPlay && _status.value.stream == null) {
+                val id = session?.id
+                val fresh = id?.let { client()?.let { c -> runCatching { withContext(io) { c.session(id) } }.getOrNull() } }
+                Logs.w("Relay: no music after a play, session ${fresh?.state ?: "unread"} at generation ${fresh?.generation ?: "?"}")
                 _status.value = _status.value.copy(wantsToPlay = false, phase = RelayStatus.Phase.Failed)
-                say("Your server didn't start the music. Try again.")
+                say(RelayWords.stalled(fresh?.stateValue) ?: "Your server didn't start the music. Try again.")
             }
         }
     }
@@ -868,7 +889,9 @@ class RelayEngine(
 
     private fun retireStream() {
         awaiting?.cancel()
-        _status.value.stream?.let { retired += it.hls }
+        // Only a generation that had begun is over: one still waiting for its first audio is
+        // where the audio for what comes next arrives, so it stays playable.
+        _status.value.stream?.takeIf { it.hls in heard || RelayStream.generationOf(it.hls) <= (session?.generation ?: Long.MAX_VALUE) }?.let { retired += it.hls }
         while (retired.size > 32) retired.remove(retired.first())
         if (_status.value.stream != null) _status.value = _status.value.copy(stream = null)
     }
@@ -896,6 +919,7 @@ class RelayEngine(
         session = null
         speaker = null
         retired.clear()
+        heard.clear()
         _status.value = RelayStatus()
     }
 
@@ -963,7 +987,8 @@ class RelayEngine(
         const val TIER_SETTLE_MS = 2_000L
         const val MAX_ATTEMPTS = 3
         const val RETRY_MS = 1_000L
-        val AWAIT_MS = listOf(1_500L, 2_000L, 3_000L, 4_000L)
+        /** As long as the server gives Music Assistant to bring the first audio, with Apple Music's licence and rate limits in it. */
+        val AWAIT_MS = listOf(1_500L, 2_000L, 3_000L, 4_000L, 5_000L, 5_000L, 5_000L, 5_000L)
         const val QUEUE_LIMIT = 100
         const val QUEUE_HISTORY = 20
         const val MAX_READ_AHEAD_MS = 20 * 60_000L
@@ -1049,6 +1074,16 @@ object RelayWords {
         "drm_failed" -> "That song can't play here."
         "region_unavailable" -> "That song isn't available in your country."
         "subscription_required" -> service?.let { "Your $it plan can't play that." } ?: "Your plan can't play that."
+        else -> null
+    }
+
+    /**
+     * Where a play stopped short when no music came: Music Assistant never took this device as
+     * a player, or took the play and sent nothing. Null when the session says neither.
+     */
+    fun stalled(state: TracksideRelaySession.State?): String? = when (state) {
+        TracksideRelaySession.State.Starting -> "Music Assistant didn't connect to this device. Your server's dashboard says why."
+        TracksideRelaySession.State.Ready, TracksideRelaySession.State.Paused -> "Music Assistant didn't send any music. Your server's dashboard says why."
         else -> null
     }
 
