@@ -196,6 +196,15 @@ class RelayEngine(
     private var tierJob: Job? = null
     /** The server a session was opened for ahead of its first song ([warm]), before anything plays. */
     private var warmedFor: String? = null
+    /** The session being opened, while one is ([open]): any other start waits for it instead of asking again. */
+    private var opening: Opening? = null
+    /** When [play] was last asked, so the press that came with it ([resume]) asks nothing more. */
+    private var playAskedAtMs: Long? = null
+
+    private class Opening(val serverId: String, val play: TracksideSpeakerPlayRequest?, val answer: CompletableDeferred<TracksideRelaySession>)
+
+    /** A session [open] gave, and whether the play asked for went with it. */
+    private class Opened(val session: TracksideRelaySession, val played: Boolean)
 
     @Volatile private var skewMs = 0L
 
@@ -231,6 +240,7 @@ class RelayEngine(
      */
     fun play(serverId: String, kept: CatalogMedia.Kept, preview: List<RelayItem>, services: Map<String, String>, radioOf: String? = null): Deferred<Unit> = control { shown ->
         val token = ++commands
+        playAskedAtMs = now().toEpochMilli()
         radioAsked = radioOf
         val request = kept.request.copy(takeover = true.takeIf { features(serverId).takeover })
         // The same queue, held at its start a moment ago: starting it is all that's left.
@@ -271,8 +281,7 @@ class RelayEngine(
                 }
                 if (token == commands) apply(answer, client)
             } else {
-                val started = withContext(io) { client.start(TracksideRelayRequest(play = request, name = deviceName(), tier = tier())) }
-                applySession(started, client)
+                startPlaying(client, serverId, request, token)
             }
             afterStart(client, token)
         } catch (error: CancellationException) {
@@ -281,15 +290,59 @@ class RelayEngine(
             if (error.isRelayEnded() && live != null) {
                 // The session ended under us: a new one plays the same thing.
                 session = null
-                runCatching { applySession(withContext(io) { client.start(TracksideRelayRequest(play = request, name = deviceName(), tier = tier())) }, client) }
+                runCatching { startPlaying(client, serverId, request, token) }
                     .onSuccess { afterStart(client, token) }
-                    .onFailure { fail(words(it)) }
+                    .onFailure { fail(words(it, starting = true)) }
             } else if (radioOf != null && radioAsked == radioOf) {
                 radioAsked = null
                 retireStream()
                 _status.value = _status.value.copy(wantsToPlay = false, phase = RelayStatus.Phase.Failed)
                 _radioFailed.tryEmit(radioOf)
-            } else fail(words(error))
+            } else fail(words(error, starting = live == null))
+        }
+    }
+
+    /** Opens the session with [request] playing; one opened by a start already on its way gets [request] after it. */
+    private suspend fun startPlaying(client: RelayClient, serverId: String, request: TracksideSpeakerPlayRequest, token: Long) {
+        val opened = open(client, serverId, request)
+        applySession(opened.session, client)
+        if (opened.played) return
+        val answer = withContext(io) { client.play(opened.session.speakerId, request) }
+        if (token == commands) apply(answer, client)
+    }
+
+    /**
+     * Opens this device's session on [serverId] (the server reuses a running one), one start at
+     * a time: asked while another is on its way, it waits for that one, and only a [play] that
+     * one didn't carry is left for the caller to send. A start on its way that fails fails the
+     * same ask; a play waiting on a bare start that failed tries its own.
+     */
+    private suspend fun open(client: RelayClient, serverId: String, play: TracksideSpeakerPlayRequest?): Opened {
+        opening?.takeIf { it.serverId == serverId }?.let { pending ->
+            val same = play == null || pending.play == play
+            val opened = try {
+                pending.answer.await()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // The same ask failed: it isn't sent again. A bare start's failure leaves a play to try its own.
+                if (same) throw error
+                null
+            }
+            if (opened != null && !opened.isEnded) return Opened(opened, played = same)
+        }
+        val answer = CompletableDeferred<TracksideRelaySession>()
+        val mine = Opening(serverId, play, answer)
+        opening = mine
+        try {
+            val opened = withContext(io) { client.start(TracksideRelayRequest(play = play, name = deviceName(), tier = tier())) }
+            answer.complete(opened)
+            return Opened(opened, played = true)
+        } catch (error: Throwable) {
+            answer.completeExceptionally(error)
+            throw error
+        } finally {
+            if (opening === mine) opening = null
         }
     }
 
@@ -315,10 +368,13 @@ class RelayEngine(
      */
     fun warm(serverId: String) {
         scope.launch(work) {
-            if (_status.value.serverId != null || session?.isEnded == false) return@launch
+            if (_status.value.serverId != null || session?.isEnded == false || opening != null) return@launch
             val client = clientFor(serverId) ?: return@launch
             try {
-                session = withContext(io) { client.start(TracksideRelayRequest(name = deviceName(), tier = tier())) }
+                val opened = open(client, serverId, null).session
+                // A play that started meanwhile has the session already.
+                if (_status.value.serverId != null) return@launch
+                session = opened
                 warmedFor = serverId
                 skewMs = client.clockSkewMs
             } catch (error: CancellationException) {
@@ -341,7 +397,8 @@ class RelayEngine(
             val client = clientFor(serverId) ?: return@launch
             try {
                 val live = session?.takeIf { !it.isEnded && warmedFor == serverId }
-                    ?: withContext(io) { client.start(TracksideRelayRequest(name = deviceName(), tier = tier())) }.also {
+                    ?: open(client, serverId, null).session.also {
+                        if (_status.value.serverId != null) return@launch
                         session = it
                         warmedFor = serverId
                     }
@@ -423,6 +480,7 @@ class RelayEngine(
         val state = _status.value
         // Already on its way: a second press, or play straight after a new queue, asks nothing more.
         if (state.serverId == null || (state.wantsToPlay && (state.phase == RelayStatus.Phase.Starting || state.phase == RelayStatus.Phase.Live))) return@control
+        if (state.phase == RelayStatus.Phase.Failed && playAskedAtMs?.let { now().toEpochMilli() - it < SAME_PRESS_MS } == true) return@control
         ++commands
         _status.value = state.copy(wantsToPlay = true, phase = if (state.phase == RelayStatus.Phase.Live) state.phase else RelayStatus.Phase.Starting)
         shown()
@@ -508,7 +566,7 @@ class RelayEngine(
         retireStream()
         _status.value = RelayStatus(serverId = serverId, phase = RelayStatus.Phase.Starting, wantsToPlay = true, tier = tier(), services = services)
         try {
-            val live = session?.takeIf { !it.isEnded } ?: withContext(io) { client.start(TracksideRelayRequest(name = deviceName(), tier = tier())) }
+            val live = session?.takeIf { !it.isEnded } ?: open(client, serverId, null).session
             applySession(live, client)
             withContext(io) { client.transfer(speakerId, live.speakerId) }
             refreshSpeaker(client)
@@ -574,7 +632,12 @@ class RelayEngine(
         val code = error?.code.orEmpty()
         Logs.w("Relay: command failed, $code${error?.reason?.let { " $it" }.orEmpty()}")
         val state = _status.value
-        if (state.wantsToPlay && state.stream == null) {
+        val beforeMusic = state.wantsToPlay && session?.generation == 0L
+        // Before the first audio, the playlist offered can only wait for music that won't come.
+        if (beforeMusic) {
+            retireStream()
+            _status.value = _status.value.copy(wantsToPlay = false, phase = RelayStatus.Phase.Failed)
+        } else if (state.wantsToPlay && state.stream == null) {
             awaiting?.cancel()
             _status.value = state.copy(wantsToPlay = false, phase = RelayStatus.Phase.Failed)
         }
@@ -585,7 +648,7 @@ class RelayEngine(
             _radioFailed.tryEmit(radio)
             return
         }
-        say(RelayWords.command(code, error?.reason, serviceNames[error?.serviceId], error?.holderName))
+        say(RelayWords.command(code, error?.reason, serviceNames[error?.serviceId], error?.holderName, starting = beforeMusic))
     }
 
     /** The app came back to the foreground, or events reconnected: what was missed isn't replayed, so read it again. */
@@ -686,12 +749,13 @@ class RelayEngine(
     /** A new session for a queue the server kept, playing on from where it was. */
     private suspend fun restart(client: RelayClient) {
         try {
-            applySession(withContext(io) { client.start(TracksideRelayRequest(name = deviceName(), tier = tier())) }, client)
+            val serverId = _status.value.serverId ?: return
+            applySession(open(client, serverId, null).session, client)
             command(client, TracksideSpeakerPlayback("play"))
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            fail(words(error))
+            fail(words(error, starting = true))
         }
     }
 
@@ -731,9 +795,10 @@ class RelayEngine(
         session = fresh
         val state = _status.value
         if (fresh.isEnded) {
+            val beforeMusic = state.wantsToPlay && fresh.generation == 0L
             retireStream()
             _status.value = _status.value.copy(phase = RelayStatus.Phase.Ended, wantsToPlay = false, sessionId = fresh.id, speakerId = fresh.speakerId, endedReason = fresh.endedReason)
-            endedWords(fresh.endedReason)?.let(::say)
+            RelayWords.ended(fresh.endedReason, beforeMusic)?.let(::say)
             return
         }
         _status.value = state.copy(
@@ -913,6 +978,7 @@ class RelayEngine(
 
     private fun reset() {
         warmedFor = null
+        opening = null
         awaiting?.cancel()
         itemTimer?.cancel()
         tierJob?.cancel()
@@ -975,15 +1041,15 @@ class RelayEngine(
 
     private fun Throwable.isRelayEnded() = this is TracksideError.Server && reason == "relay_ended"
 
-    private fun words(error: Throwable): String {
+    private fun words(error: Throwable, starting: Boolean = false): String {
         Logs.w("Relay: ${RelayWords.describe(error)}")
-        return RelayWords.of(error, serviceNames)
+        return RelayWords.of(error, serviceNames, starting)
     }
-
-    private fun endedWords(reason: String?): String? = RelayWords.ended(reason)
 
     companion object {
         const val RESTARTS_AFTER_MS = 3_000L
+        /** A press of play this soon after a new queue was asked for came with it. */
+        const val SAME_PRESS_MS = 1_000L
         const val TIER_SETTLE_MS = 2_000L
         const val MAX_ATTEMPTS = 3
         const val RETRY_MS = 1_000L
@@ -1016,17 +1082,18 @@ object RelayClock {
 }
 
 /**
- * The one line said when the relay can't play, by the reason the server gives. Nothing here
- * names the server's music system; a reason it doesn't give can't be told apart, and gets the
- * plain line.
+ * The one line said when the relay can't play, by the reason the server gives. A reason it
+ * doesn't give gets the plain line with the error's stable code, so the owner can tell what
+ * happened without the logs.
  */
 object RelayWords {
-    fun of(error: Throwable, services: Map<String, String> = emptyMap()): String = when (error) {
+    /** [starting]: the error answered opening a session, where a missing route means no music services. */
+    fun of(error: Throwable, services: Map<String, String> = emptyMap(), starting: Boolean = false): String = when (error) {
         is TracksideError.CatalogUnavailable, is TracksideError.SpeakersUnavailable -> "Music services aren't available right now."
         is TracksideError.RateLimited -> "One moment. Try again shortly."
         is TracksideError.Forbidden -> "This device can't play music services from your server."
         is TracksideError.Unauthenticated -> "Your server doesn't know this device anymore."
-        is TracksideError.NotFound -> "That isn't available anymore."
+        is TracksideError.NotFound -> if (starting) NOT_SET_UP else "That isn't available anymore."
         is TracksideError.Unavailable -> when (error.code) {
             "library_unavailable" -> "That song's library is offline on your server."
             else -> "Your server is busy. Try again shortly."
@@ -1034,32 +1101,44 @@ object RelayWords {
         is TracksideError.Server -> server(error, services)
         is TracksideError.Http -> if (error.status >= 500) "Your server had a problem playing that." else "Your server turned that down."
         is IOException, is TracksideError.Unproven -> "Couldn't reach your server."
-        else -> GENERIC
+        else -> generic(describe(error))
     }
 
-    private fun server(error: TracksideError.Server, services: Map<String, String>): String = error.reason?.let { serviceReason(it, services[error.serviceId], null) } ?: when {
-        error.reason == "relay_limit" -> "Your server is playing music services on as many devices as it can. Try again later."
-        error.reason == "not_set_up" -> "Music services aren't set up on your server."
-        error.reason == "failed" -> "Your server couldn't play that."
-        error.reason == "relay_ended" -> "The music stopped on your server. Play again to carry on."
+    private fun server(error: TracksideError.Server, services: Map<String, String>): String = error.reason?.let { reason(it, services[error.serviceId], null) } ?: when {
         error.code == "unsupported" && error.capability == "relay" -> "Your server can't play music services on this device yet."
+        error.code == "unsupported" && error.capability == "relay_cellular" -> "Your server can't play music services over mobile data."
         error.code == "unsupported" -> "Your server can't do that yet."
         error.code == "forbidden" -> "This device can't play music services from your server."
         error.status >= 500 -> "Your server had a problem playing that."
-        else -> GENERIC
+        else -> generic(describe(error))
     }
 
     /**
      * A command the server took that its music system then didn't carry out: by its reason
-     * where the server gives one, else by its code.
+     * where the server gives one, else by its code. [starting]: no music has come yet, so a
+     * command that ran out of time most likely waited for this device to join.
      */
-    fun command(code: String, reason: String? = null, service: String? = null, holder: String? = null): String =
-        reason?.let { serviceReason(it, service, holder) } ?: when (code) {
+    fun command(code: String, reason: String? = null, service: String? = null, holder: String? = null, starting: Boolean = false): String =
+        reason?.let { reason(it, service, holder) } ?: when (code) {
             "speakers_unavailable" -> "Music services aren't available right now."
-            "timed_out" -> "Your server took too long to start that."
+            "timed_out" -> if (starting) "Music Assistant didn't start this device in time. Your server's dashboard says why." else "Your server took too long to start that."
+            "conflict" -> LOST_DEVICE
             "command_failed" -> "Your server couldn't play that."
-            else -> GENERIC
+            else -> generic("command", code, reason)
         }
+
+    /** A reason the server gives, the service's or the relay's own, in words; null for one it doesn't name. */
+    private fun reason(reason: String, service: String?, holder: String?): String? = serviceReason(reason, service, holder) ?: when (reason) {
+        "relay_limit" -> "Your server is playing music services on as many devices as it can. Try again later."
+        "relay_ended" -> "The music stopped on your server. Play again to carry on."
+        "not_set_up" -> NOT_SET_UP
+        "failed" -> "Your server couldn't play that."
+        "speaker_offline" -> LOST_DEVICE
+        "powered_off" -> "This device is turned off in Music Assistant."
+        "now_playing" -> "That song is playing now."
+        "conflict" -> "Music Assistant couldn't do that right now. Try again."
+        else -> null
+    }
 
     /** Why a service couldn't play, in words; null for a reason that isn't the service's. */
     fun serviceReason(reason: String, service: String?, holder: String?): String? = when (reason) {
@@ -1082,7 +1161,7 @@ object RelayWords {
      * a player, or took the play and sent nothing. Null when the session says neither.
      */
     fun stalled(state: TracksideRelaySession.State?): String? = when (state) {
-        TracksideRelaySession.State.Starting -> "Music Assistant didn't connect to this device. Your server's dashboard says why."
+        TracksideRelaySession.State.Starting -> NOT_CONNECTED
         TracksideRelaySession.State.Ready, TracksideRelaySession.State.Paused -> "Music Assistant didn't send any music. Your server's dashboard says why."
         else -> null
     }
@@ -1094,12 +1173,14 @@ object RelayWords {
         else -> "Your server turned the stream down."
     }
 
-    fun ended(reason: String?): String? = when (reason) {
+    /** [beforeMusic]: the session ended while a play still waited for its first audio. */
+    fun ended(reason: String?, beforeMusic: Boolean = false): String? = when (reason) {
         // Idle, closed and replaced are expected: playing again just starts once more.
         "assistant_unavailable" -> "Music services aren't available right now."
         "server_restart" -> "Your server restarted. Play again to carry on."
         "revoked" -> "Your server doesn't know this device anymore."
-        "failed" -> "The music stopped on your server."
+        // Before any music, a failed session is Music Assistant turning this device away.
+        "failed" -> if (beforeMusic) NOT_CONNECTED else "The music stopped on your server."
         else -> null
     }
 
@@ -1119,5 +1200,15 @@ object RelayWords {
         else -> error.javaClass.simpleName
     }
 
-    private const val GENERIC = "Couldn't play that right now."
+    /** The plain line with a short code built only from identifier-like words, so no message, address or token can show. */
+    private fun generic(vararg parts: String?): String {
+        val code = parts.asSequence().filterNotNull().flatMap { it.split(' ') }.filter(CODE_WORD::matches).joinToString(" ")
+        return if (code.isEmpty()) "$GENERIC." else "$GENERIC ($code)."
+    }
+
+    private const val GENERIC = "Couldn't play that right now"
+    private const val NOT_SET_UP = "Music services aren't set up on your server."
+    private const val NOT_CONNECTED = "Music Assistant didn't connect to this device. Your server's dashboard says why."
+    private const val LOST_DEVICE = "Music Assistant lost this device. Play again to reconnect."
+    private val CODE_WORD = Regex("[A-Za-z0-9_]{1,40}")
 }

@@ -331,6 +331,50 @@ class RelayEngineTest {
         assertEquals("HTTP 409 conflict not_playable", RelayWords.describe(TracksideError.Server(409, "conflict", "secret detail", reason = "not_playable")))
     }
 
+    @Test fun everyRelayStartReasonTheServerDocumentsHasItsOwnLine() {
+        fun conflict(reason: String) = RelayWords.of(TracksideError.Server(409, "conflict", "", reason = reason))
+        val generic = "Couldn't play that right now"
+        for (reason in listOf("relay_limit", "relay_ended", "not_set_up", "failed", "speaker_offline", "powered_off", "now_playing", "conflict", "service_signed_out", "service_busy", "not_playable")) {
+            assertFalse(reason, conflict(reason).startsWith(generic))
+        }
+        assertEquals("Music Assistant lost this device. Play again to reconnect.", conflict("speaker_offline"))
+        assertEquals("Your server can't play music services over mobile data.", RelayWords.of(TracksideError.Server(422, "unsupported", "", capability = "relay_cellular")))
+        assertEquals("Music services aren't set up on your server.", RelayWords.of(TracksideError.NotFound, starting = true))
+        assertEquals("That isn't available anymore.", RelayWords.of(TracksideError.NotFound))
+        for (code in listOf("speakers_unavailable", "timed_out", "conflict", "command_failed")) {
+            assertFalse(code, RelayWords.command(code).startsWith(generic))
+        }
+        assertEquals("Music Assistant lost this device. Play again to reconnect.", RelayWords.command("conflict"))
+        assertEquals("Music Assistant didn't start this device in time. Your server's dashboard says why.", RelayWords.command("timed_out", starting = true))
+        assertEquals("Music Assistant didn't connect to this device. Your server's dashboard says why.", RelayWords.ended("failed", beforeMusic = true))
+        assertEquals("The music stopped on your server.", RelayWords.ended("failed"))
+    }
+
+    @Test fun theGenericLineCarriesOnlyTheErrorsCode() {
+        assertEquals("Couldn't play that right now (HTTP 409 conflict relay_join).", RelayWords.of(TracksideError.Server(409, "conflict", "token=abc https://x", reason = "relay_join")))
+        assertEquals("Couldn't play that right now (HTTP 400 bad_request).", RelayWords.of(TracksideError.Server(400, "bad_request", "name is too long.")))
+        assertEquals("Couldn't play that right now (HTTP 409 idempotency_mismatch).", RelayWords.of(TracksideError.Server(409, "idempotency_mismatch", "")))
+        assertEquals("Couldn't play that right now (command odd_code).", RelayWords.command("odd_code"))
+        assertEquals("Couldn't play that right now (command odd_code made_up).", RelayWords.command("odd_code", reason = "made_up"))
+        assertEquals("Couldn't play that right now (IllegalStateException).", RelayWords.of(IllegalStateException("secret https://x?mt=1")))
+        // Anything that isn't a plain identifier, such as a reason carrying an address, is left out.
+        assertEquals("Couldn't play that right now (HTTP 409 conflict).", RelayWords.of(TracksideError.Server(409, "conflict", "", reason = "https://host/?mt=secret")))
+        assertEquals("Couldn't play that right now (command).", RelayWords.command(""))
+    }
+
+    @Test fun aPlayWhoseDeviceNeverJoinedSaysMusicAssistantDidntStartIt() = runTest {
+        val relay = FakeRelay().apply { silent = true }
+        val engine = engine(relay)
+        val said = mutableListOf<String>()
+        backgroundScope.launchCollect(engine) { said += it }
+        engine.play(SERVER, kept, preview, emptyMap())
+        runCurrent()
+        engine.handle(SERVER, TracksideEvent("speaker_command", """{"command_id":"j1","speaker_id":"o1","outcome":"failed","error":{"code":"timed_out","message":"The phone did not join in time."}}"""))
+        runCurrent()
+        assertEquals("Music Assistant didn't start this device in time. Your server's dashboard says why.", said.first())
+        assertEquals(RelayStatus.Phase.Failed, engine.status.value.phase)
+    }
+
     @Test fun aPlaylistThatKeepsFailingSaysWhy() = runTest {
         val relay = FakeRelay()
         val engine = engine(relay)
