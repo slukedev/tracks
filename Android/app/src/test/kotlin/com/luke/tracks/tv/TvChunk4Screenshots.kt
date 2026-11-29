@@ -102,10 +102,10 @@ class TvChunk4Screenshots(dark: Boolean) : TvScreenshotTest(dark) {
         snap("nowplaying-radio") { Claimed { Player(playerState(song, origin = QueueOrigin("Tracks Radio", QueueOrigin.Kind.Radio)), radio = radio) } }
     }
 
-    @Test fun nowPlayingResting() {
+    @Test fun nowPlayingQuiet() {
         show { Claimed { Player(playerState()) } }
-        settle(NowPlayingIdle.IdleAfterMs + 1_500)
-        capture("nowplaying-idle")
+        settle(60_000)
+        capture("nowplaying-quiet")
     }
 
     @Test fun nowPlayingQueue() {

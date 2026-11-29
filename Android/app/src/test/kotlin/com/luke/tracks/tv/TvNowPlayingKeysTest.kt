@@ -87,50 +87,33 @@ class TvNowPlayingKeysTest {
         assertEquals(listOf(10_000L, 20_000L, 30_000L), listOf(0L, 1_000L, 5_000L).map(::seekStepMs))
     }
 
-    @Test fun afterFifteenQuietSecondsTheFirstPressOnlyWakesIt() {
+    @Test fun theControlsStayWhileTheRemoteIsQuiet() {
         show()
-        advance(NowPlayingIdle.IdleAfterMs - 1_000)
-        press(Key.DirectionRight)
-        assertEquals("Next", focused())
-        press(Key.DirectionLeft)
-
-        advance(NowPlayingIdle.IdleAfterMs + 500)
-        press(Key.DirectionRight)
-        assertEquals("Pause", focused())
+        advance(60_000)
         press(Key.DirectionRight)
         assertEquals("Next", focused())
         assertTrue(player.calls.isEmpty())
     }
 
-    @Test fun theCentreKeyAtRestWakesAndPlaysOrPauses() {
+    @Test fun afterDimmingEveryPressStillActs() {
         show()
-        advance(NowPlayingIdle.IdleAfterMs + 500)
+        advance(NowPlayingIdle.DimAfterMs + 500)
         press(Key.DirectionCenter)
         assertEquals(listOf("playPause"), player.calls)
-        assertEquals("Pause", focused())
+        press(Key.DirectionRight)
+        assertEquals("Next", focused())
     }
 
     @Test fun mediaKeysAreLeftToTheMediaSession() {
         show()
-        advance(NowPlayingIdle.IdleAfterMs + 500)
+        advance(NowPlayingIdle.DimAfterMs + 500)
         press(Key.MediaPlayPause)
         assertTrue(player.calls.isEmpty())
     }
 
-    @Test fun restTimesFollowTheSchedule() {
-        assertEquals(IdleStage.Awake, NowPlayingIdle.at(14_999).stage)
-        assertEquals(IdleStage.Idle, NowPlayingIdle.at(15_000).stage)
-        assertEquals(0, NowPlayingIdle.at(104_999).drift)
-        assertEquals(1, NowPlayingIdle.at(105_000).drift)
-        assertEquals(IdleStage.Dim, NowPlayingIdle.at(300_000).stage)
-        assertEquals(15_000L, NowPlayingIdle.nextChangeAfter(0))
-        assertEquals(105_000L, NowPlayingIdle.nextChangeAfter(15_000))
-        assertEquals(300_000L, NowPlayingIdle.nextChangeAfter(285_000))
-        assertEquals(375_000L, NowPlayingIdle.nextChangeAfter(300_000))
-        // Every step moves the art somewhere new, and the first stays put.
-        val offsets = (0..5).map { NowPlayingIdle.at(15_000L + it * 90_000).offset }
-        assertEquals(androidx.compose.ui.unit.DpOffset.Zero, offsets[0])
-        assertTrue(offsets.zipWithNext().all { (a, b) -> a != b })
+    @Test fun itDimsAfterFiveQuietMinutes() {
+        assertEquals(IdleStage.Awake, NowPlayingIdle.at(NowPlayingIdle.DimAfterMs - 1))
+        assertEquals(IdleStage.Dim, NowPlayingIdle.at(NowPlayingIdle.DimAfterMs))
     }
 
     private fun press(key: Key) {

@@ -11,7 +11,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -73,7 +72,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -262,7 +260,6 @@ private fun Player(
     deviceActions: TvDeviceActions?,
     castingTo: SpeakerUi?,
 ) {
-    val reduced = LocalReducedMotion.current
     val memory = rememberFocusMemory()
     memory.ClaimFocus(fallback = memory.requester(PlayKey))
     var panel by remember { mutableStateOf<Panel?>(null) }
@@ -278,19 +275,11 @@ private fun Player(
         if (!focusInside) memory.requester(PlayKey).requestFocus()
     }
     val touches = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST) }
-    val idle by rememberIdleFrame(touches, enabled = panel == null)
-    var swallowed by remember { mutableStateOf<Key?>(null) }
-    val rest by animateFloatAsState(
-        if (idle.asleep) 1f else 0f,
-        tween(if (idle.asleep) RestMs else WakeMs, easing = TvMotion.EaseInOut),
-        label = "rest",
-    )
-    val dim by animateFloatAsState(if (idle.stage == IdleStage.Dim) DimAlpha else 0f, tween(DimMs), label = "dim")
-    val driftX by animateFloatAsState(idle.offset.x.value, tween(if (reduced) 0 else DriftMs, easing = TvMotion.EaseInOut), label = "driftX")
-    val driftY by animateFloatAsState(idle.offset.y.value, tween(if (reduced) 0 else DriftMs, easing = TvMotion.EaseInOut), label = "driftY")
+    val idle by rememberIdleStage(touches, enabled = panel == null)
+    val dim by animateFloatAsState(if (idle == IdleStage.Dim) DimAlpha else 0f, tween(if (idle == IdleStage.Dim) DimMs else WakeMs), label = "dim")
     val scheme = M3Theme.colorScheme
 
-    BoxWithConstraints(
+    Box(
         Modifier
             .fillMaxSize()
             .onFocusChanged { focusInside = it.hasFocus }
@@ -302,73 +291,30 @@ private fun Player(
                 ),
             )
             .onPreviewKeyEvent { event ->
-                if (event.key in PassThrough) return@onPreviewKeyEvent false
-                when (event.type) {
-                    KeyEventType.KeyDown -> {
-                        val asleep = idle.asleep
-                        touches.tryEmit(Unit)
-                        if (!asleep) return@onPreviewKeyEvent false
-                        // The first press only wakes it, except the centre key, which plays or pauses as well.
-                        swallowed = event.key
-                        if (event.key in Centre) player.playPause()
-                        true
-                    }
-                    KeyEventType.KeyUp -> if (swallowed == event.key) {
-                        swallowed = null
-                        true
-                    } else false
-                    else -> false
-                }
+                if (event.type == KeyEventType.KeyDown && event.key !in PassThrough) touches.tryEmit(Unit)
+                false
             }
-            // A touch wakes it as a key does; while it rests, the touch only wakes it.
             .pointerInput(touches) {
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val asleep = idle.asleep
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     touches.tryEmit(Unit)
-                    if (asleep) {
-                        down.consume()
-                        do {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            event.changes.forEach { it.consume() }
-                        } while (event.changes.any { it.pressed })
-                    }
                 }
             },
     ) {
-        val width = maxWidth
         val artStart = TvLayout.SafeEnd
-        // How far the art travels to the middle when the player rests.
-        val toMiddle = (width - ArtSize) / 2 - artStart
         Box(
             Modifier
                 .align(Alignment.CenterStart)
                 .padding(start = artStart)
-                .size(ArtSize)
-                .graphicsLayer {
-                    translationX = (toMiddle.toPx() * rest) + driftX.dp.toPx()
-                    translationY = (-RestLift.toPx() * rest) + driftY.dp.toPx()
-                },
+                .size(ArtSize),
         ) {
             Cover(song, state.isPlaying || state.isLoading)
         }
-        RestCaption(
-            song = song,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = TvLayout.SafeBottom + 8.dp)
-                .graphicsLayer {
-                    alpha = rest
-                    translationX = driftX.dp.toPx()
-                    translationY = driftY.dp.toPx()
-                },
-        )
         Column(
             Modifier
                 .align(Alignment.CenterStart)
                 .padding(start = artStart + ArtSize + 48.dp, end = TvLayout.SafeEnd)
-                .fillMaxWidth()
-                .graphicsLayer { alpha = 1f - rest },
+                .fillMaxWidth(),
         ) {
             Words(state, song, radio, service, castingTo)
             Spacer(Modifier.height(28.dp))
@@ -376,7 +322,7 @@ private fun Player(
                 position = position,
                 lengthMs = state.lengthMs,
                 playing = state.isPlaying,
-                ticking = !idle.asleep,
+                ticking = true,
                 onSeek = player::seekTo,
                 modifier = Modifier.rememberFocus(memory, SeekKey),
                 down = memory.requester(PlayKey),
@@ -431,15 +377,6 @@ private fun Cover(song: PlayableSong, playing: Boolean) {
         ) { shown ->
             TvArtwork(shown.artworkUri, shown.albumTitle ?: shown.title, Modifier.fillMaxSize(), sizePx = TvArtwork.HeroPx, shape = RoundedCornerShape(24.dp))
         }
-    }
-}
-
-/** The title and artist under the art while the player rests. */
-@Composable
-private fun RestCaption(song: PlayableSong, modifier: Modifier) {
-    Column(modifier.width(560.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(song.titleLabel, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-        Text(song.artistLabel, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
     }
 }
 
@@ -634,17 +571,13 @@ private fun sleepMinutes(sleepAtMs: Long?): Long? {
 }
 
 private val ArtSize: Dp = 400.dp
-private val RestLift = 28.dp
 private const val PlayKey = "play"
 private const val SeekKey = "seek"
 private const val PausedScale = 0.94f
-private const val RestMs = 600
 private const val WakeMs = 250
-private const val DriftMs = 4_000
 private const val DimMs = 1_200
 private const val DimAlpha = 0.3f
 
-private val Centre = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)
 
 /** Back is the shell's; media keys belong to the media session. */
 private val PassThrough = setOf(
