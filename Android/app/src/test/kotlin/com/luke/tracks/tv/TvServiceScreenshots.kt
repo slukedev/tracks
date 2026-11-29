@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.requestFocus
 import com.luke.tracks.library.FakeLibrary
@@ -42,6 +43,7 @@ import com.luke.tracks.ui.tv.nowplaying.SpeakerPlayer
 import com.luke.tracks.ui.tv.nowplaying.TvDeviceActions
 import com.luke.tracks.ui.tv.nowplaying.TvDevicesPanel
 import com.luke.tracks.ui.tv.nowplaying.TvNowPlaying
+import com.luke.tracks.ui.tv.nowplaying.TvNowPlayingSwitch
 import com.luke.tracks.ui.tv.settings.TvSettingsScreen
 import com.luke.tracks.ui.tv.settings.TvSourcesContent
 import org.junit.Test
@@ -132,6 +134,38 @@ class TvServiceScreenshots(dark: Boolean) : TvScreenshotTest(dark) {
             }
         }
     }
+
+    /**
+     * Kitchen picked in Play On over the player: the player now shows and steers it, and Play
+     * On stays open on the Kitchen with its volume under it.
+     */
+    @Test fun choosingASpeaker() {
+        var chosen by mutableStateOf(false)
+        val actions = object : TvDeviceActions by NoActions {
+            override fun castTo(key: SpeakerKey) { chosen = true }
+        }
+        show {
+            Claimed(TvDestination.Play) {
+                val state = playerState(song, queue = listOf(song))
+                val player = remember { FakePlayer(state, 74_000) }
+                TvNowPlayingSwitch(
+                    state = state, position = player.position, player = player, radio = null, marks = SongMarks(false, false),
+                    onLike = {}, onHearLess = { _, _ -> }, onClose = {}, service = spotify,
+                    devices = devices(chosen), deviceActions = actions,
+                    speakerPlayer = { cast -> remember(cast.key) { fakeSpeaker(cast) } },
+                )
+            }
+        }
+        compose.onNode(hasContentDescription("Play On")).requestFocus()
+        settle(600)
+        press(Key.DirectionCenter)
+        press(listOf(Key.DirectionDown, Key.DirectionCenter), settleMs = 1200)
+        capture("play-on-chosen")
+        back(settleMs = 1200)
+        capture("play-on-chosen-closed")
+    }
+
+    private fun fakeSpeaker(cast: SpeakerUi) = SpeakerPlayer(cast.key, {}, {}, {}, {}, { _, _ -> }, { _, _ -> }, { _, _ -> }).also { it.show(cast) }
 
     private val tab = TvServiceTab(ServiceKey("home", "b1"), spotify, "Spotify")
 

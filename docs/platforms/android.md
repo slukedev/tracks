@@ -320,7 +320,14 @@ See [README.md](README.md) for the legend and how to keep this current.
   a command that fails, or isn't settled in time, falls back with one quiet line. Position
   moves every frame from the last one the server said, never by asking again. This phone in
   Devices brings the music back here when all of it is in your library, else leaves the
-  speaker playing. *(untested on a device)*
+  speaker playing. A chosen speaker stays chosen, across restarts and the speaker dropping
+  out for a while: everything played after (songs, albums, stations, services, and Tracks
+  Radio as the picks it has queued) goes there (`SpeakerRouter`): new queues before they
+  start here, anything started some other way in the app as it starts. It lasts until you
+  choose this phone or another speaker, it's gone from the server, or nothing has played on
+  it for 30 minutes (`IDLE_RELEASE_MS`). What its server can't play (files on the phone), and
+  music started with the app away (in a car), plays here, and this phone is chosen again.
+  *(untested on a device)*
 - Music services through Trackside (`streaming/`, `ui/services/`, `playback/RelayPlayer.kt`):
   Search shows each service your server is signed in to as its own section after your
   library, with a chip per service (Apple Music included); a service's song that names one of

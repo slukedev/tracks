@@ -29,23 +29,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 
-private fun fixture(name: String): String =
+internal fun fixture(name: String): String =
     requireNotNull(SpeakersRepositoryTest::class.java.classLoader!!.getResource("trackside/$name")) { name }.readText()
 
-private const val SERVER = "s1"
-private val KITCHEN = SpeakerKey(SERVER, "o4j8fccgajqsqxancbfcz")
-private val LIVING = SpeakerKey(SERVER, "o7sny3kfnvsjbbhx01f2j")
-private val BEDROOM = SpeakerKey(SERVER, "o0jjvqt740t3wm3jvetx2")
+internal const val SERVER = "s1"
+internal val KITCHEN = SpeakerKey(SERVER, "o4j8fccgajqsqxancbfcz")
+internal val LIVING = SpeakerKey(SERVER, "o7sny3kfnvsjbbhx01f2j")
+internal val BEDROOM = SpeakerKey(SERVER, "o0jjvqt740t3wm3jvetx2")
 
 /** The list from the fixtures, with Bedroom on and playing a catalog track (speaker.json). */
-private fun fixtureList(): TracksideSpeakerList {
+internal fun fixtureList(): TracksideSpeakerList {
     val all = TracksideJson.decodeFromString(TracksideSpeakerList.serializer(), fixture("speakers.json"))
     val bedroom = TracksideJson.decodeFromString(TracksideSpeaker.serializer(), fixture("speaker.json"))
     return all.copy(speakers = all.speakers.map { if (it.id == bedroom.id) bedroom else it })
 }
 
 /** A server as a test wants it: each command answered at once, or when [gate] opens, or refused. */
-private class FakeClient(var list: TracksideSpeakerList = fixtureList()) : SpeakerClient {
+internal class FakeClient(var list: TracksideSpeakerList = fixtureList()) : SpeakerClient {
     var access = TracksideClient.SpeakerAccess.Control
     var unreachable = false
     var refusal: Throwable? = null
@@ -95,21 +95,27 @@ private class FakeClient(var list: TracksideSpeakerList = fixtureList()) : Speak
         speaker.copy(group = TracksideSpeaker.Group(id, listOf(id) + memberIds, "leader"))
     }
     override suspend fun leaveGroup(id: String) = answer(id, "leave") { it.copy(group = null) }
-    override suspend fun play(id: String, request: TracksideSpeakerPlayRequest) = answer(id, "play-on") { speaker ->
+    val requests = mutableListOf<TracksideSpeakerPlayRequest>()
+
+    override suspend fun play(id: String, request: TracksideSpeakerPlayRequest) = answer(id, "play-on".also { requests += request }) { speaker ->
         speaker.copy(playback = TracksideSpeaker.Playback("playing", request.positionMs ?: 0, "2026-11-14T09:30:00.000Z"))
     }
     override suspend fun transfer(id: String, transfer: TracksideSpeakerTransfer) = answer(id, "transfer") { it }
     override val clockSkewMs = 0L
 }
 
-private class MemoryStore(var saved: SpeakerKey? = null) : ActiveSpeakerStore {
+internal val START: Instant = Instant.parse("2026-11-14T09:30:00Z")
+
+internal class MemoryStore(key: SpeakerKey? = null, playedAt: Instant = START) : ActiveSpeakerStore {
+    var saved: ChosenSpeaker? = key?.let { ChosenSpeaker(it, playedAt.toEpochMilli()) }
+    val savedKey: SpeakerKey? get() = saved?.key
     override fun load() = saved
-    override fun save(key: SpeakerKey?) {
-        saved = key
+    override fun save(chosen: ChosenSpeaker?) {
+        saved = chosen
     }
 }
 
-private class FakeHandoff : LocalHandoff {
+internal class FakeHandoff : LocalHandoff {
     var playingHere = true
     var paused = 0
     var resumed = 0
@@ -127,7 +133,7 @@ private class FakeHandoff : LocalHandoff {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpeakersRepositoryTest {
-    private val start = Instant.parse("2026-11-14T09:30:00Z")
+    private val start = START
 
     private fun TestScope.repository(client: FakeClient?, store: ActiveSpeakerStore = MemoryStore()): SpeakersRepository {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -323,7 +329,7 @@ class SpeakersRepositoryTest {
         repository.play(BEDROOM, request, TracksideSpeaker.NowPlaying(title = "Halo", artist = "Beyoncé"), handoff)
         runCurrent()
         assertEquals(BEDROOM, repository.state.value.active)
-        assertEquals("kept for after the system closes the app", BEDROOM, store.saved)
+        assertEquals("kept for after the system closes the app", BEDROOM, store.savedKey)
         assertTrue(BEDROOM in repository.state.value.connecting)
         assertEquals("Halo", repository.state.value.casting!!.nowPlaying!!.title)
         assertEquals("the phone keeps playing until the server takes it", 0, handoff.paused)
@@ -428,5 +434,95 @@ class SpeakersRepositoryTest {
         val server = repository.state.value.servers.single()
         assertEquals(ServerSpeakers.Status.Unreachable, server.status)
         assertEquals(4, server.speakers.size)
+    }
+    // MARK: The chosen speaker stays chosen
+
+    private suspend fun SpeakersRepository.paused(key: SpeakerKey) {
+        val speaker = state.value.speaker(key)!!
+        event("speaker_updated", TracksideJson.encodeToString(TracksideSpeaker.serializer(), speaker.copy(revision = speaker.revision + 1, playback = speaker.playback?.copy(state = "paused"))))
+    }
+
+    @Test fun aSpeakerPlayingStaysChosenHoweverLongItPlays() = runTest {
+        val client = FakeClient()
+        val store = MemoryStore()
+        val repository = repository(client, store)
+        repository.choose(KITCHEN)
+        runCurrent()
+        advanceTimeBy(3 * 60 * 60_000L)
+        runCurrent()
+        assertEquals(KITCHEN, repository.state.value.active)
+        assertEquals(KITCHEN, store.savedKey)
+    }
+
+    @Test fun withNothingPlayingForTheIdleTimeThisDeviceIsChosenAgain() = runTest {
+        val store = MemoryStore()
+        val repository = repository(FakeClient(), store)
+        repository.choose(KITCHEN)
+        runCurrent()
+        advanceTimeBy(10 * 60_000L)
+        repository.paused(KITCHEN)
+        runCurrent()
+        val pausedAt = testScheduler.currentTime
+        assertEquals("when it last played, for a restart", start.plusMillis(pausedAt).toEpochMilli(), store.saved!!.playedAtMs)
+        advanceTimeBy(SpeakersRepository.IDLE_RELEASE_MS - 60_000L)
+        runCurrent()
+        assertEquals("still in the idle time", KITCHEN, repository.state.value.active)
+        advanceTimeBy(2 * 60_000L)
+        runCurrent()
+        assertNull(repository.state.value.active)
+        assertNull(store.saved)
+    }
+
+    @Test fun theIdleClockCarriesOnAcrossARestart() = runTest {
+        // Bedroom is off in this list, so nothing plays on it after the restart.
+        val list = TracksideJson.decodeFromString(TracksideSpeakerList.serializer(), fixture("speakers.json"))
+        val recent = MemoryStore(BEDROOM, playedAt = start.minusMillis(SpeakersRepository.IDLE_RELEASE_MS - 2 * 60_000L))
+        val repository = repository(FakeClient(list), recent)
+        assertEquals("chosen again after the restart", BEDROOM, repository.state.value.active)
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(BEDROOM, repository.state.value.active)
+        advanceTimeBy(2 * 60_000L)
+        runCurrent()
+        assertNull("the idle time ran out across the restart", repository.state.value.active)
+
+        val stale = MemoryStore(BEDROOM, playedAt = start.minusMillis(SpeakersRepository.IDLE_RELEASE_MS + 60_000L))
+        val again = repository(FakeClient(list), stale)
+        assertNull(again.state.value.active)
+        assertNull(stale.saved)
+    }
+
+    @Test fun aSpeakerDroppingOutForAWhileStaysChosen() = runTest {
+        val repository = repository(FakeClient())
+        val said = messages(repository)
+        repository.choose(KITCHEN)
+        runCurrent()
+        val kitchen = repository.speaker(KITCHEN)
+        repository.event("speaker_updated", TracksideJson.encodeToString(TracksideSpeaker.serializer(), kitchen.copy(revision = kitchen.revision + 1, availability = "unavailable")))
+        runCurrent()
+        assertEquals(KITCHEN, repository.state.value.active)
+        assertEquals(listOf("Kitchen went offline."), said.map { it.text })
+
+        // The server losing all its speakers for a moment doesn't let go either.
+        repository.event("speakers", fixture("speakers-event.json"))
+        runCurrent()
+        assertEquals(KITCHEN, repository.state.value.active)
+        repository.event("speakers", """{"state":"ok"}""")
+        runCurrent()
+        assertEquals(KITCHEN, repository.state.value.active)
+    }
+
+    @Test fun choosingThisDeviceOrAnotherSpeakerLetsGo() = runTest {
+        val store = MemoryStore()
+        val repository = repository(FakeClient(), store)
+        repository.choose(KITCHEN)
+        runCurrent()
+        repository.choose(LIVING)
+        runCurrent()
+        assertEquals(LIVING, repository.state.value.active)
+        assertEquals(LIVING, store.savedKey)
+        repository.releaseNow()
+        assertNull("done by the time it returns", repository.state.value.active)
+        assertNull(store.saved)
     }
 }

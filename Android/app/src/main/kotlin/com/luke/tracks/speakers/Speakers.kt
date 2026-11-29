@@ -1,21 +1,26 @@
 package com.luke.tracks.speakers
 
 import android.content.Context
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.luke.tracks.AppGraph
 import com.luke.tracks.library.ServerLibrary
 import com.luke.tracks.library.trackside.TracksideSpeaker
 import com.luke.tracks.library.trackside.TracksideSpeakerPlayRequest
+import com.luke.tracks.playback.MediaControllerPlayer
 import com.luke.tracks.playback.PlayableSong
 import com.luke.tracks.playback.PlayerController
 import com.luke.tracks.playback.PlayerState
 import com.luke.tracks.playback.QueueOrigin
 import com.luke.tracks.playback.RepeatChoice
 import com.luke.tracks.playback.hasArtist
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Your servers' speakers for this process, once the Trackside services start. */
 object Speakers {
@@ -37,10 +42,26 @@ object Speakers {
                         .map { list -> list.filter { it.server.isTrackside }.map { SpeakerServer(it.server.id, it.server.name) } }
                         .distinctUntilChanged(),
                 )
-                // Music starting on the phone takes the players back from the speaker.
+                // While a speaker is chosen, what you play goes there: new queues before they
+                // start here, and anything else as it starts.
+                val streaming = { com.luke.tracks.streaming.Streaming.of(graph) }
+                val router = SpeakerRouter(
+                    repository = repository,
+                    scope = graph.scope,
+                    local = PlayerHere(graph.player),
+                    relayTo = { key ->
+                        streaming()?.relay?.takeIf { it.status.value.isActive && it.status.value.serverId == key.serverId }?.transfer(key.speakerId)
+                    },
+                    takeover = { serverId -> streaming()?.repository?.state?.value?.server(serverId)?.features?.takeover == true },
+                )
+                (graph.player as? MediaControllerPlayer)?.router = router
                 graph.scope.launch {
                     graph.player.state.map { it.isPlaying }.distinctUntilChanged().drop(1).filter { it }.collect {
-                        if (repository.state.value.active != null) repository.release()
+                        // Music started with the app away (in a car, say) is meant for here.
+                        val inFront = withContext(Dispatchers.Main) {
+                            ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                        }
+                        if (inFront) router.followLocal() else if (repository.state.value.active != null) repository.release()
                     }
                 }
             }
@@ -54,22 +75,43 @@ object Speakers {
 class PreferencesSpeakerStore(context: Context) : ActiveSpeakerStore {
     private val prefs = context.getSharedPreferences("speakers", Context.MODE_PRIVATE)
 
-    override fun load(): SpeakerKey? {
+    override fun load(): ChosenSpeaker? {
         val server = prefs.getString(SERVER, null) ?: return null
         val speaker = prefs.getString(SPEAKER, null) ?: return null
-        return SpeakerKey(server, speaker)
+        // Chosen before the idle time was kept: it counts from now.
+        val playedAt = prefs.getLong(PLAYED_AT, 0L).takeIf { it > 0 } ?: System.currentTimeMillis()
+        return ChosenSpeaker(SpeakerKey(server, speaker), playedAt)
     }
 
-    override fun save(key: SpeakerKey?) {
+    override fun save(chosen: ChosenSpeaker?) {
         val editor = prefs.edit()
-        if (key == null) editor.clear() else editor.putString(SERVER, key.serverId).putString(SPEAKER, key.speakerId)
+        if (chosen == null) {
+            editor.clear()
+        } else {
+            editor.putString(SERVER, chosen.key.serverId).putString(SPEAKER, chosen.key.speakerId).putLong(PLAYED_AT, chosen.playedAtMs)
+        }
         editor.apply()
     }
 
     private companion object {
         const val SERVER = "server"
         const val SPEAKER = "speaker"
+        const val PLAYED_AT = "played_at"
     }
+}
+
+/** This device's player, for the router. */
+private class PlayerHere(private val player: PlayerController) : LocalPlayer {
+    override val state: PlayerState get() = player.state.value
+    override val positionMs: Long get() = player.position.value
+
+    override fun playHere(songs: List<PlayableSong>, startIndex: Int, origin: QueueOrigin?, shuffle: Boolean) {
+        if (player is MediaControllerPlayer) player.playHere(songs, startIndex, origin, shuffle) else player.play(songs, startIndex, origin, shuffle)
+    }
+
+    override fun pause(): Boolean = PlayerHandoff(player).pauseForSpeaker()
+
+    override fun resume() = PlayerHandoff(player).resumeHere()
 }
 
 /** The phone's own player, paused while a speaker plays its queue. */
@@ -134,7 +176,7 @@ object CastQueue {
         origin = "queue",
     )
 
-    private fun kind(kind: QueueOrigin.Kind) = when (kind) {
+    internal fun kind(kind: QueueOrigin.Kind) = when (kind) {
         QueueOrigin.Kind.Mix -> "mix"
         QueueOrigin.Kind.Radio, QueueOrigin.Kind.Station -> "station"
         QueueOrigin.Kind.Album -> "album"

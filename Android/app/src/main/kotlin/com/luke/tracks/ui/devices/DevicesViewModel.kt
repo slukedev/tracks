@@ -173,7 +173,8 @@ class DevicesViewModel(private val graph: AppGraph, private val repository: Spea
             val relayed = queue?.items?.any { it.ref != null } == true || speaker?.nowPlaying?.ref != null
             if (moved == null && relayed && speaker != null && streaming != null && streaming.repository.state.value.server(key.serverId)?.plays == true) {
                 val names = streaming.repository.state.value.server(key.serverId)?.services.orEmpty().associate { it.id to it.name }
-                repository.release()
+                // This device first, so what starts here isn't sent back to the speaker.
+                repository.releaseNow()
                 streaming.relay.takeFrom(key.serverId, key.speakerId, names)
                 return@launch
             }
@@ -183,10 +184,10 @@ class DevicesViewModel(private val graph: AppGraph, private val repository: Spea
             }
             val position = com.luke.tracks.speakers.SpeakerClock.position(speaker, repository.serverNow(key.serverId))
             val origin = speaker.context?.name?.let { QueueOrigin(it, QueueOrigin.Kind.Other) }
+            repository.releaseNow()
             graph.player.play(moved, startIndex = 0, origin = origin, shuffle = false)
             graph.player.seekTo(position)
             repository.stop(key)
-            repository.release()
         }
     }
 
