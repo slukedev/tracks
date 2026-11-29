@@ -16,6 +16,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -36,14 +38,28 @@ fun scanPairingCode(context: Context, onLink: (String) -> Unit, onProblem: (Stri
         .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
         .enableAutoZoom()
         .build()
+    val unavailable = { onProblem("Scanning isn't available on this phone. Paste the link instead.") }
     runCatching {
-        GmsBarcodeScanning.getClient(context, options).startScan()
-            .addOnSuccessListener { code ->
-                val text = code.rawValue.orEmpty()
-                if (PairingPayload.isLink(text)) onLink(text) else onProblem("That isn't a Trackside pairing code.")
+        val scanner = GmsBarcodeScanning.getClient(context, options)
+        val start = {
+            scanner.startScan()
+                .addOnSuccessListener { code ->
+                    val text = code.rawValue.orEmpty()
+                    if (PairingPayload.isLink(text)) onLink(text) else onProblem("That isn't a Trackside pairing code.")
+                }
+                .addOnFailureListener { unavailable() }
+        }
+        // Google Play downloads the scanner on first use; until it has, scanning fails at once.
+        val modules = ModuleInstall.getClient(context)
+        modules.areModulesAvailable(scanner)
+            .addOnSuccessListener { answer ->
+                if (answer.areModulesAvailable()) start()
+                else modules.installModules(ModuleInstallRequest.newBuilder().addApi(scanner).build())
+                    .addOnSuccessListener { start() }
+                    .addOnFailureListener { unavailable() }
             }
-            .addOnFailureListener { onProblem("Scanning isn't available on this phone. Paste the link instead.") }
-    }.onFailure { onProblem("Scanning isn't available on this phone. Paste the link instead.") }
+            .addOnFailureListener { unavailable() }
+    }.onFailure { unavailable() }
 }
 
 /** Remembers a scanner to start from a button. */
