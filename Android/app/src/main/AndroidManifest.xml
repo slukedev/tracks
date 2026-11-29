@@ -37,6 +37,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Tracks"
         tools:targetApi="36">
+        <!-- Has Google Play install the code scanner with the app, so the first scan opens at once. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="barcode_ui" />
+
 
         <activity
             android:name=".MainActivity"
