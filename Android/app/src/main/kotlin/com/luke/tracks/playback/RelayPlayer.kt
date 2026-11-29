@@ -15,6 +15,8 @@ import androidx.media3.common.Timeline
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.PlayerMessage
+import androidx.media3.exoplayer.hls.HlsManifest
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import com.google.common.util.concurrent.Futures
@@ -27,6 +29,7 @@ import com.luke.tracks.streaming.RelayEngine
 import com.luke.tracks.streaming.RelayItem
 import com.luke.tracks.streaming.RelayPosition
 import com.luke.tracks.streaming.RelayStatus
+import com.luke.tracks.streaming.RelayStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -39,7 +42,13 @@ import okhttp3.OkHttpClient
  * The session's player while a queue plays through the relay. It shows the relay's queue and
  * sends every control to [engine]; underneath, its own ExoPlayer plays the live HLS of the
  * generation the engine names, and nothing else: when the engine names none, it plays
- * nothing, so audio from before a seek, a skip or a pause is never heard.
+ * nothing, so audio from before a seek or a skip is never heard.
+ *
+ * A pause keeps what the player holds, paused, and play goes on from it at once. Music
+ * Assistant starts again from where that audio ends, and the player goes on to the new
+ * playlist there ([RelayStatus.spliceAtMs]): the old one stops at that point and the new one
+ * starts at its first audio, which is the same place in the song. A seek inside what the player
+ * holds is made here alone.
  *
  * Audio focus and headphones coming out pause it the way they pause any of Tracks' music,
  * and the media session, notification, lock screen and car see it as they see the phone's
@@ -71,8 +80,20 @@ class RelayPlayer(
 
     private var status: RelayStatus = engine.status.value
     private var loaded: String? = null
+    private var loadedHls: String? = null
     private val window = Timeline.Window()
     private val heardPosition = RelayPosition()
+
+    /** The playlist taking over at the splice, second in the ExoPlayer's list once it is named. */
+    private var queued: RelayStream? = null
+    /** The program date of [queued]'s first audio, once its playlist has loaded. */
+    private var queuedStartsAt: Long? = null
+    /** Stops the held audio at the splice. */
+    private var splice: PlayerMessage? = null
+    /** The held audio reached the splice before the new playlist was ready: it waits there, silent. */
+    private var waitingAt: Long? = null
+    /** The playlist just handed over from, until the engine has heard: its status still names it a moment. */
+    private var handedOver: String? = null
 
     /** Services by id, for each song's source: set by whoever starts the queue. */
     var services: () -> Map<String, String> = { emptyMap() }
@@ -202,22 +223,46 @@ class RelayPlayer(
     private fun position(): Long {
         val playing = audio.isPlaying
         var audible: Long? = null
-        if (playing) {
-            val timeline = audio.currentTimeline
-            if (!timeline.isEmpty) {
-                timeline.getWindow(audio.currentMediaItemIndex, window)
-                if (window.windowStartTimeMs != C.TIME_UNSET) audible = window.windowStartTimeMs + audio.currentPosition
-            }
-        }
+        if (playing) audible = windowStart(audio.currentMediaItemIndex)?.let { it + audio.currentPosition }
         val now = engine.serverNowMs()
         if (audible != null) loaded?.let { engine.heard(it, now - audible) }
-        return heardPosition.position(status, now, audible, playing)
+        val playingHls = if (audio.currentMediaItemIndex == 1) queued?.hls else loadedHls
+        return heardPosition.position(status, now, audible, playing, playingHls)
+    }
+
+    /** The program date where the ExoPlayer's item [index] starts its window, once it is known. */
+    private fun windowStart(index: Int): Long? {
+        val timeline = audio.currentTimeline
+        if (index < 0 || index >= timeline.windowCount) return null
+        timeline.getWindow(index, window)
+        return window.windowStartTimeMs.takeIf { it != C.TIME_UNSET }
+    }
+
+    /** Where in the song the audio the player holds runs out: what a resume can play on from. */
+    private fun heldUntil(): Long? {
+        if (loaded == null || queued != null || audio.mediaItemCount != 1 || audio.playbackState != Player.STATE_READY) return null
+        val start = windowStart(0) ?: return null
+        return heardPosition.contentAt(start + audio.bufferedPosition, loadedHls)
+    }
+
+    /**
+     * Seeks to [target] in the audio the player holds, when it is there: back as far as its
+     * playlist goes, and ahead while that leaves enough in hand to play on without running dry.
+     */
+    private fun seekInHeld(target: Long): Boolean {
+        if (loaded == null || queued != null || status.spliceAtMs != null || audio.mediaItemCount != 1 || audio.playbackState != Player.STATE_READY) return false
+        val start = windowStart(0) ?: return false
+        val at = heardPosition.dateOf(target, loadedHls)?.minus(start) ?: return false
+        val margin = if (audio.playWhenReady) HELD_MARGIN_MS else 0
+        if (at < 0 || at > audio.bufferedPosition - margin) return false
+        audio.seekTo(at)
+        return true
     }
 
     // MARK: What the session asks
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> =
-        (if (playWhenReady) engine.resume() else engine.pause(position())).asFuture()
+        (if (playWhenReady) engine.resume(heldUntil()) else engine.pause(position())).asFuture()
 
     override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
 
@@ -241,7 +286,10 @@ class RelayPlayer(
             seekCommand == Player.COMMAND_SEEK_TO_NEXT || seekCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> engine.next()
             seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS || seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> engine.previous(position())
             mediaItemIndex != C.INDEX_UNSET && mediaItemIndex != current -> engine.jump(mediaItemIndex)
-            else -> engine.seek(if (positionMs == C.TIME_UNSET) 0 else positionMs)
+            else -> {
+                val target = if (positionMs == C.TIME_UNSET) 0 else positionMs
+                if (seekInHeld(target)) engine.seekHere(target) else engine.seek(target)
+            }
         }
         return done.asFuture()
     }
@@ -473,19 +521,107 @@ class RelayPlayer(
 
     /** Plays the generation the engine names; nothing at all when it names none. */
     private fun follow(s: RelayStatus) {
-        val url = s.stream?.url
+        val behind = handedOver != null && s.stream?.url == handedOver && s.next?.url == loaded
+        if (!behind) handedOver = null
+        val url = if (behind) loaded else s.stream?.url
         if (url != loaded) {
+            dropQueued()
             loaded = url
+            loadedHls = s.stream?.hls
             if (url == null) {
                 audio.stop()
                 audio.clearMediaItems()
             } else {
-                audio.setMediaItem(MediaItem.Builder().setUri(url).setMimeType(MimeTypes.APPLICATION_M3U8).build())
+                audio.setMediaItem(hls(url))
                 audio.prepare()
             }
         }
-        val play = s.wantsToPlay && url != null
+        val next = s.next?.takeIf { s.spliceAtMs != null && url != null && !behind }
+        if (next?.url != queued?.url) {
+            dropQueued()
+            if (next != null) {
+                queued = next
+                audio.addMediaItem(hls(next.url))
+                noteQueuedStart()
+            }
+        }
+        planSplice()
+        val play = s.wantsToPlay && url != null && waitingAt == null
         if (audio.playWhenReady != play) audio.playWhenReady = play
+    }
+
+    private fun hls(url: String) = MediaItem.Builder().setUri(url).setMimeType(MimeTypes.APPLICATION_M3U8).build()
+
+    /** Sets the held audio to stop at the splice, once where that is in its playlist is known. */
+    private fun planSplice() {
+        val at = status.spliceAtMs ?: return
+        if (splice != null || waitingAt != null || handedOver != null || loaded == null || audio.currentMediaItemIndex != 0) return
+        val start = windowStart(0) ?: return
+        val date = heardPosition.dateOf(at, loadedHls) ?: return
+        splice = audio.createMessage { _, _ -> reachedSplice(at) }
+            .setLooper(Looper.getMainLooper())
+            .setPosition(0, (date - start).coerceAtLeast(0))
+            .setDeleteAfterDelivery(true)
+            .send()
+    }
+
+    private fun reachedSplice(at: Long) {
+        splice = null
+        if (status.spliceAtMs != at) return
+        val next = queued
+        val startsAt = queuedStartsAt
+        if (next == null || startsAt == null) {
+            // Music Assistant hasn't started again yet: hold here, silent, rather than play past what it will send.
+            waitingAt = at
+            audio.playWhenReady = false
+            invalidateState()
+            return
+        }
+        switchTo(next, at, startsAt)
+    }
+
+    /** The new playlist's first audio is [at] in the song: it plays from there, the held audio goes. */
+    private fun switchTo(next: RelayStream, at: Long, startsAt: Long) {
+        val start = windowStart(1) ?: return
+        audio.seekTo(1, (startsAt - start).coerceAtLeast(0))
+        handOver(next, at)
+        audio.playWhenReady = status.wantsToPlay
+        invalidateState()
+    }
+
+    private fun handOver(next: RelayStream, at: Long) {
+        splice?.cancel()
+        splice = null
+        heardPosition.continueOn(next.hls, at)
+        audio.removeMediaItem(0)
+        handedOver = loaded
+        loaded = next.url
+        loadedHls = next.hls
+        queued = null
+        queuedStartsAt = null
+        waitingAt = null
+        engine.spliced(next.url, at)
+    }
+
+    /** Where [queued]'s first segment is, from its playlist: its media sequence 0 is Music Assistant's first audio. */
+    private fun noteQueuedStart() {
+        if (queued == null || queuedStartsAt != null) return
+        val start = windowStart(1) ?: return
+        val timeline = audio.currentTimeline
+        timeline.getWindow(1, window)
+        val playlist = (window.manifest as? HlsManifest)?.mediaPlaylist ?: return
+        val before = playlist.mediaSequence * (playlist.segments.firstOrNull()?.durationUs ?: 0) / 1_000
+        queuedStartsAt = start - before
+        waitingAt?.let { at -> queued?.let { switchTo(it, at, start - before) } }
+    }
+
+    private fun dropQueued() {
+        splice?.cancel()
+        splice = null
+        waitingAt = null
+        if (queued != null && audio.mediaItemCount > 1) audio.removeMediaItems(1, audio.mediaItemCount)
+        queued = null
+        queuedStartsAt = null
     }
 
     private fun audioListener() = object : Player.Listener {
@@ -493,8 +629,21 @@ class RelayPlayer(
             val url = loaded ?: return
             val status = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
             // Let the engine read the session again: a new generation, a fresh token, or the same one once more.
+            dropQueued()
             loaded = null
             engine.streamFailed(url, status)
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            noteQueuedStart()
+            planSplice()
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // The held audio ran out before its splice (where it ends wasn't known): the new playlist plays from its start.
+            val next = queued ?: return
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || audio.currentMediaItemIndex != 1) return
+            handOver(next, status.spliceAtMs ?: return)
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -506,8 +655,10 @@ class RelayPlayer(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            // The playlist ended (#EXT-X-ENDLIST) while meant to play on: the next generation is due.
-            if (playbackState == Player.STATE_ENDED) loaded?.let(engine::streamEnded)
+            // The playlist ended (#EXT-X-ENDLIST) while meant to play on: the next generation is due,
+            // unless the held audio ran out ahead of the one taking over, which is on its way.
+            if (playbackState == Player.STATE_ENDED && status.spliceAtMs == null) loaded?.let(engine::streamEnded)
+            if (playbackState == Player.STATE_ENDED) status.spliceAtMs?.let { at -> if (waitingAt == null) waitingAt = at }
             invalidateState()
         }
 
@@ -535,6 +686,8 @@ class RelayPlayer(
 
     companion object {
         private const val LOAD_RETRIES = 6
+        /** Audio kept in hand ahead of a seek in what's held while playing, so it doesn't run dry. */
+        private const val HELD_MARGIN_MS = 1_500L
         /** Songs that wait looked up ahead of being due. */
         private const val AHEAD = 2
         private const val MAX_SONGS = 1_000

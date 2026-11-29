@@ -37,7 +37,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.time.Instant
-import kotlin.math.abs
 
 /** What the relay needs of one server: its Trackside client in the app, a fake in tests. */
 interface RelayClient {
@@ -127,7 +126,16 @@ data class RelayStatus(
     val endedReason: String? = null,
     /** Bumped by every new queue, skip, jump and seek asked for here: the shown position starts over. */
     val moved: Long = 0,
+    /** Where this device last put the song: what the shown position holds and starts from. Null when only the server knows. */
+    val placed: Placed? = null,
+    /** Resuming from the audio the player held: the playlist that takes over from [stream] at [spliceAtMs]. */
+    val next: RelayStream? = null,
+    /** Where in the song [stream] gives way to [next], which Music Assistant plays on from there. */
+    val spliceAtMs: Long? = null,
 ) {
+    /** A place in the song set here (a seek, a skip, a pause), for the song [mediaId] only. [seq] tells two of the same apart. */
+    data class Placed(val mediaId: String, val positionMs: Long, val seq: Long)
+
     enum class Phase {
         Idle,
         /** Asked for; the server is joining the music to this phone. */
@@ -140,6 +148,9 @@ data class RelayStatus(
     }
 
     val current: RelayItem? get() = items.getOrNull(index)
+
+    /** Meant to play and waiting on a playlist with audio: the one to play, or the one to take over. */
+    val awaitsAudio: Boolean get() = if (spliceAtMs != null) next == null else stream == null
 
     val isActive: Boolean get() = serverId != null && phase != Phase.Idle && phase != Phase.Failed
 }
@@ -210,6 +221,16 @@ class RelayEngine(
     private class Opened(val session: TracksideRelaySession, val played: Boolean)
 
     @Volatile private var skewMs = 0L
+
+    private var places = 0L
+
+    /**
+     * The song a skip here moved off, until the server says it has too: its reports naming that
+     * song until then are from before the skip, and showing them would pull the skip back.
+     */
+    private var leaving: Leaving? = null
+
+    private class Leaving(val itemId: String, val mediaId: String, val atMs: Long)
 
     /** How far the audio heard runs behind the server's clock, for the playlist it was measured on. */
     @Volatile private var heardLag: Pair<String, Long>? = null
@@ -291,7 +312,8 @@ class RelayEngine(
             sessionId = session?.id,
             speakerId = session?.speakerId,
             moved = ++moves,
-        )
+        ).let { it.copy(placed = place(it, request.positionMs ?: 0)) }
+        leaving = null
         shown()
         val client = clientFor(serverId)?.also { skewMs = it.clockSkewMs } ?: return@control fail("Couldn't reach your server.")
         val live = session?.takeIf { !it.isEnded }
@@ -448,7 +470,9 @@ class RelayEngine(
         _status.value = state.copy(items = updated)
         if (skip) {
             retireStream()
-            _status.value = _status.value.copy(index = (state.index + 1).coerceAtMost(updated.lastIndex), positionMs = 0, positionAtMs = null, moved = ++moves)
+            leave(state)
+            val skipped = _status.value.copy(index = (state.index + 1).coerceAtMost(updated.lastIndex), positionMs = 0, positionAtMs = null, moved = ++moves)
+            _status.value = skipped.copy(placed = place(skipped, 0))
             itemTimer?.cancel()
         }
         shown()
@@ -497,36 +521,71 @@ class RelayEngine(
         refreshQueue(client)
     }
 
-    fun resume(): Deferred<Unit> = control { shown ->
+    /**
+     * Plays on from where it paused. [heldUntilMs]: where in the song the audio the player still
+     * holds from before the pause ends, when it holds some. That audio plays at once, and Music
+     * Assistant is asked to play on from where it ends ([RelayStatus.spliceAtMs]), so the
+     * player can go on to its new playlist there without a gap. Without it, Music Assistant
+     * plays on from where it paused here, which is ahead of where it thinks it paused.
+     */
+    fun resume(heldUntilMs: Long? = null): Deferred<Unit> = control { shown ->
         val state = _status.value
         // Already on its way: a second press, or play straight after a new queue, asks nothing more.
         if (state.serverId == null || (state.wantsToPlay && (state.phase == RelayStatus.Phase.Starting || state.phase == RelayStatus.Phase.Live))) return@control
         if (state.phase == RelayStatus.Phase.Failed && playAskedAtMs?.let { now().toEpochMilli() - it < SAME_PRESS_MS } == true) return@control
         ++commands
-        _status.value = state.copy(wantsToPlay = true, phase = if (state.phase == RelayStatus.Phase.Live) state.phase else RelayStatus.Phase.Starting)
+        val live = session?.takeIf { !it.isEnded }
+        val here = placedHere(state)
+        val length = state.current?.durationMs ?: 0
+        // Music Assistant seeks in whole seconds: the held audio gives way where its whole seconds end.
+        val spliceAt = heldUntilMs?.let { it / 1_000 * 1_000 }
+            ?.takeIf { live != null && state.stream != null && here != null && it > here && it < length - SPLICE_END_MS }
+        if (spliceAt != null && live != null) {
+            _status.value = state.copy(wantsToPlay = true, phase = RelayStatus.Phase.Live, next = null, spliceAtMs = spliceAt)
+            shown()
+            val client = client() ?: return@control fail("Couldn't reach your server.")
+            resumeAt(client, spliceAt)
+            return@control
+        }
+        retireStream()
+        val from = here?.let { it / 1_000 * 1_000 }
+        _status.value = _status.value.copy(
+            wantsToPlay = true,
+            phase = if (state.phase == RelayStatus.Phase.Live) state.phase else RelayStatus.Phase.Starting,
+            placed = from?.let { place(state, it) } ?: state.placed,
+            moved = if (from != null) ++moves else state.moved,
+        )
         shown()
         val client = client() ?: return@control fail("Couldn't reach your server.")
-        val live = session?.takeIf { !it.isEnded }
         if (live == null) {
-            // Ended (idle, or the server restarted): a new session, and the server's queue plays on from where it was.
+            // Ended (idle, or the server restarted): a new session, and the server's queue plays on from here.
             restart(client)
             return@control
         }
         // A paused session already names the next generation, which waits for the audio.
         offerStream(live, client)
-        command(client, TracksideSpeakerPlayback("play"))
+        resumeAt(client, from)
     }
 
     /**
-     * Pauses here at once, where [heardMs] says the audio stopped when the player knows; the
-     * server's stream ends, and playing again starts a new one.
+     * Pauses here at once, where [heardMs] says the audio stopped when the player knows. The
+     * player keeps the audio it holds, paused, for [resume] to play on from at once; the
+     * server's stream ends.
      */
     fun pause(heardMs: Long? = null): Deferred<Unit> = control { shown ->
         val state = _status.value
         if (state.serverId == null || !state.wantsToPlay) return@control
         ++commands
-        retireStream()
-        _status.value = _status.value.copy(wantsToPlay = false, positionMs = heardMs ?: shownPosition(state), positionAtMs = null, phase = if (state.phase == RelayStatus.Phase.Live) RelayStatus.Phase.Paused else state.phase)
+        val at = heardMs ?: shownPosition(state)
+        val holds = state.stream?.takeIf { it.hls in heard && session?.isEnded == false }
+        if (holds == null) retireStream() else retireNext()
+        _status.value = _status.value.copy(
+            wantsToPlay = false,
+            positionMs = at,
+            positionAtMs = null,
+            placed = place(state, at),
+            phase = if (state.phase == RelayStatus.Phase.Live) RelayStatus.Phase.Paused else state.phase,
+        )
         shown()
         val client = client() ?: return@control
         if (session?.isEnded == false) command(client, TracksideSpeakerPlayback("pause"), changesStream = false)
@@ -545,7 +604,48 @@ class RelayEngine(
         moveNow(TracksideSpeakerPlayback("jump", itemId = item.itemId), shown) { it.copy(index = index, positionMs = 0) }
     }
 
-    fun seek(positionMs: Long): Deferred<Unit> = move(TracksideSpeakerPlayback("seek", positionMs = positionMs.coerceAtLeast(0))) { it.copy(positionMs = positionMs.coerceAtLeast(0)) }
+    /**
+     * Music Assistant seeks in whole seconds, so the shown position does too, and stays where
+     * the new audio starts. Paused, the seek is only here until [resume] asks for it: a seek
+     * would have Music Assistant play.
+     */
+    fun seek(positionMs: Long): Deferred<Unit> {
+        val target = positionMs.coerceAtLeast(0) / 1_000 * 1_000
+        return control { shown ->
+            val state = _status.value
+            if (state.serverId != null && !state.wantsToPlay && state.phase != RelayStatus.Phase.Failed) {
+                ++commands
+                retireStream()
+                _status.value = _status.value.copy(positionMs = target, positionAtMs = null, moved = ++moves, placed = place(state, target))
+                shown()
+                return@control
+            }
+            moveNow(TracksideSpeakerPlayback("seek", positionMs = target), shown) { it.copy(positionMs = target) }
+        }
+    }
+
+    /**
+     * A seek the player made in the audio it holds: shown at once and asked of nobody. Music
+     * Assistant plays on in the same stream, so what follows plays on from there too; the next
+     * resume or seek tells it where this device is.
+     */
+    fun seekHere(positionMs: Long): Deferred<Unit> = control { shown ->
+        val state = _status.value
+        if (state.serverId == null || state.stream == null) return@control
+        _status.value = state.copy(placed = place(state, positionMs.coerceAtLeast(0)))
+        shown()
+    }
+
+    /** The player went on from the playlist it held to [RelayStatus.next], at [atMs] in the song. */
+    fun spliced(url: String, atMs: Long) {
+        scope.launch(work) {
+            val state = _status.value
+            val next = state.next?.takeIf { it.url == url } ?: return@launch
+            state.stream?.let { retired += it.hls }
+            heard += next.hls
+            _status.value = state.copy(stream = next, next = null, spliceAtMs = null, placed = place(state, atMs))
+        }
+    }
 
     fun setShuffle(on: Boolean): Deferred<Unit> = setting(TracksideSpeakerPatch(shuffle = on)) { it.copy(shuffle = on) }
 
@@ -662,7 +762,7 @@ class RelayEngine(
         if (beforeMusic) {
             retireStream()
             _status.value = _status.value.copy(wantsToPlay = false, phase = RelayStatus.Phase.Failed)
-        } else if (state.wantsToPlay && state.stream == null) {
+        } else if (state.wantsToPlay && state.awaitsAudio) {
             awaiting?.cancel()
             _status.value = state.copy(wantsToPlay = false, phase = RelayStatus.Phase.Failed)
         }
@@ -695,6 +795,17 @@ class RelayEngine(
     fun streamFailed(url: String, status: Int?) {
         scope.launch(work) {
             val stream = _status.value.stream?.takeIf { it.url == url } ?: return@launch
+            // Audio held through a pause that can't load again: the resume starts afresh.
+            if (!_status.value.wantsToPlay) return@launch retireStream()
+            val spliceAt = _status.value.spliceAtMs
+            if (spliceAt != null) {
+                // The held audio failed before it gave way: the new playlist plays now, from where it starts.
+                retired += stream.hls
+                val state = _status.value
+                _status.value = state.copy(stream = state.next, next = null, spliceAtMs = null, placed = place(state, spliceAt))
+                if (state.next == null) awaitStream()
+                return@launch
+            }
             val client = client() ?: return@launch
             val id = session?.id ?: return@launch
             val fresh = runCatching { withContext(io) { client.session(id) } }.getOrNull()
@@ -731,7 +842,7 @@ class RelayEngine(
     /** The player reached the end of its playlist while meant to play on: the next generation is due. */
     fun streamEnded(url: String) {
         scope.launch(work) {
-            val stream = _status.value.stream?.takeIf { it.url == url } ?: return@launch
+            val stream = _status.value.stream?.takeIf { it.url == url && _status.value.spliceAtMs == null } ?: return@launch
             retired += stream.hls
             _status.value = _status.value.copy(stream = null)
             if (_status.value.wantsToPlay) awaitStream()
@@ -743,12 +854,15 @@ class RelayEngine(
     private fun move(playback: TracksideSpeakerPlayback, guess: (RelayStatus) -> RelayStatus): Deferred<Unit> =
         control { shown -> moveNow(playback, shown, guess) }
 
+    /** Shows the move at once: the song it goes to and where in it, which no report from before the move undoes. */
     private suspend fun moveNow(playback: TracksideSpeakerPlayback, shown: () -> Unit, guess: (RelayStatus) -> RelayStatus) {
         val state = _status.value
         if (state.serverId == null) return
         ++commands
         retireStream()
-        _status.value = guess(_status.value).copy(positionAtMs = null, moved = ++moves)
+        val guessed = guess(_status.value).copy(positionAtMs = null, moved = ++moves)
+        if (guessed.index != state.index || guessed.current?.mediaId != state.current?.mediaId) leave(state) else leaving = null
+        _status.value = guessed.copy(placed = place(guessed, guessed.positionMs))
         itemTimer?.cancel()
         shown()
         val client = client() ?: return
@@ -771,17 +885,45 @@ class RelayEngine(
             .onFailure { say(words(it)); refreshSpeaker(client) }
     }
 
-    /** A new session for a queue the server kept, playing on from where it was. */
+    /** A new session for a queue the server kept, playing on from where it is here. */
     private suspend fun restart(client: RelayClient) {
         try {
             val serverId = _status.value.serverId ?: return
             applySession(open(client, serverId, null).session, client)
-            command(client, TracksideSpeakerPlayback("play"))
+            resumeAt(client, placedHere(_status.value), restarts = false)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             fail(words(error, starting = true))
         }
+    }
+
+    /**
+     * Has Music Assistant play on from [positionMs] in the song, this device's place in it: its
+     * own runs behind what was heard here. A queue it can't seek in, or no place, plays on from
+     * its own.
+     */
+    private suspend fun resumeAt(client: RelayClient, positionMs: Long?, restarts: Boolean = true) {
+        val length = _status.value.current?.durationMs ?: 0
+        if (positionMs == null || positionMs <= 0 || positionMs >= length) return command(client, TracksideSpeakerPlayback("play"))
+        val speakerId = _status.value.speakerId ?: session?.speakerId ?: return
+        val token = commands
+        val answer = try {
+            withContext(io) { client.playback(speakerId, TracksideSpeakerPlayback("seek", positionMs = positionMs)) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (error.isRelayEnded()) {
+                session = session?.copy(state = "ended")
+                _status.value = _status.value.copy(phase = RelayStatus.Phase.Ended)
+                if (restarts && _status.value.wantsToPlay) restart(client)
+                return
+            }
+            Logs.w("Relay: couldn't play on from here, ${RelayWords.describe(error)}")
+            return command(client, TracksideSpeakerPlayback("play"))
+        }
+        if (token == commands) apply(answer, client) else answer.relay?.let { applySession(it, client) }
+        if (_status.value.wantsToPlay && _status.value.awaitsAudio) awaitStream()
     }
 
     /** Sends a command to the relay's speaker; one that changes what's heard waits for a new playlist. */
@@ -792,7 +934,7 @@ class RelayEngine(
             val answer = withContext(io) { client.playback(speakerId, playback) }
             if (token == commands) apply(answer, client, keepsStream = !changesStream)
             else answer.relay?.let { applySession(it, client) }
-            if (changesStream && _status.value.wantsToPlay && _status.value.stream == null) awaitStream()
+            if (changesStream && _status.value.wantsToPlay && _status.value.awaitsAudio) awaitStream()
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -841,15 +983,22 @@ class RelayEngine(
         if (fresh.tier != tier() && client != null) applyTier()
     }
 
-    /** Plays the session's playlist, unless it's one this phone has already moved on from. */
+    /**
+     * Plays the session's playlist, unless it's one this phone has already moved on from. While
+     * the player plays on from held audio, it is the one that takes over ([RelayStatus.next]),
+     * named once its audio has begun, so the player never waits on it ahead.
+     */
     private suspend fun offerStream(fresh: TracksideRelaySession, client: RelayClient) {
         val hls = fresh.hls ?: return
         val state = _status.value
-        if (!state.wantsToPlay || hls in retired || state.stream?.hls == hls) return
+        if (!state.wantsToPlay || hls in retired || state.stream?.hls == hls || state.next?.hls == hls) return
+        val splicing = state.spliceAtMs != null && state.stream != null
+        if (splicing && !(fresh.stateValue == TracksideRelaySession.State.Playing && fresh.generation >= RelayStream.generationOf(hls))) return
         val url = runCatching { withContext(io) { client.streamUrl(hls, fresh = false) } }.getOrNull() ?: return
-        if (_status.value.wantsToPlay && hls !in retired) {
+        val now = _status.value
+        if (now.wantsToPlay && hls !in retired) {
             awaiting?.cancel()
-            _status.value = _status.value.copy(stream = RelayStream(url, hls))
+            _status.value = if (now.spliceAtMs != null && now.stream != null) now.copy(next = RelayStream(url, hls)) else now.copy(stream = RelayStream(url, hls))
         }
     }
 
@@ -860,12 +1009,12 @@ class RelayEngine(
             for (wait in AWAIT_MS) {
                 delay(wait)
                 val state = _status.value
-                if (!state.wantsToPlay || state.stream != null) return@launch
+                if (!state.wantsToPlay || !state.awaitsAudio) return@launch
                 val id = session?.id ?: return@launch
                 val client = client() ?: return@launch
                 runCatching { withContext(io) { client.session(id) } }.getOrNull()?.let { applySession(it, client) }
             }
-            if (_status.value.wantsToPlay && _status.value.stream == null) {
+            if (_status.value.wantsToPlay && _status.value.awaitsAudio) {
                 val id = session?.id
                 val fresh = id?.let { client()?.let { c -> runCatching { withContext(io) { c.session(id) } }.getOrNull() } }
                 Logs.w("Relay: no music after a play, session ${fresh?.state ?: "unread"} at generation ${fresh?.generation ?: "?"}")
@@ -889,6 +1038,14 @@ class RelayEngine(
         if (playing == null) {
             _status.value = shown
             return
+        }
+        val left = leaving
+        if (left != null) {
+            if (now().toEpochMilli() - left.atMs < LEAVING_MS && names(playing, left)) {
+                _status.value = shown
+                return
+            }
+            leaving = null
         }
         val index = shown.items.indexOfFirst { it.itemId.isNotEmpty() && it.itemId == playing.itemId }
             .takeIf { it >= 0 } ?: shown.items.indexOfFirst { matches(it, playing) }.takeIf { it >= 0 }
@@ -951,7 +1108,10 @@ class RelayEngine(
         if (_status.value.speakerId != id) return
         val items = queue.items.map { item(serverId, it) }
         if (items.isEmpty()) return
-        val current = queue.currentIndex?.let { index -> queue.items.indexOfFirst { it.index == index } }?.takeIf { it >= 0 } ?: 0
+        val reported = queue.currentIndex?.let { index -> queue.items.indexOfFirst { it.index == index } }?.takeIf { it >= 0 } ?: 0
+        val left = leaving?.takeIf { now().toEpochMilli() - it.atMs < LEAVING_MS && items[reported].let { item -> item.itemId == it.itemId && it.itemId.isNotEmpty() || item.mediaId == it.mediaId } }
+        // Read before the server moved on from the song a skip left: the song skipped to stays.
+        val current = left?.let { _status.value.current?.mediaId }?.let { id -> items.indexOfFirst { it.mediaId == id } }?.takeIf { it >= 0 } ?: reported
         _status.value = _status.value.copy(items = items, index = current, shuffle = queue.shuffle ?: _status.value.shuffle, repeat = queue.repeat ?: _status.value.repeat)
     }
 
@@ -980,11 +1140,41 @@ class RelayEngine(
 
     private fun retireStream() {
         awaiting?.cancel()
+        val state = _status.value
+        listOfNotNull(state.stream, state.next).forEach(::retire)
+        if (state.stream != null || state.next != null || state.spliceAtMs != null) _status.value = state.copy(stream = null, next = null, spliceAtMs = null)
+    }
+
+    /** Keeps what plays and lets go of the playlist that was to take over from it. */
+    private fun retireNext() {
+        val state = _status.value
+        state.next?.let(::retire)
+        if (state.next != null || state.spliceAtMs != null) _status.value = state.copy(next = null, spliceAtMs = null)
+    }
+
+    private fun retire(stream: RelayStream) {
         // Only a generation that had begun is over: one still waiting for its first audio is
         // where the audio for what comes next arrives, so it stays playable.
-        _status.value.stream?.takeIf { it.hls in heard || RelayStream.generationOf(it.hls) <= (session?.generation ?: Long.MAX_VALUE) }?.let { retired += it.hls }
+        if (stream.hls in heard || RelayStream.generationOf(stream.hls) <= (session?.generation ?: Long.MAX_VALUE)) retired += stream.hls
         while (retired.size > 32) retired.remove(retired.first())
-        if (_status.value.stream != null) _status.value = _status.value.copy(stream = null)
+    }
+
+    private fun place(state: RelayStatus, positionMs: Long): RelayStatus.Placed? =
+        state.current?.let { RelayStatus.Placed(it.mediaId, positionMs.coerceAtLeast(0), ++places) }
+
+    /** Where this device put the song playing, when it did. */
+    private fun placedHere(state: RelayStatus): Long? = state.placed?.takeIf { it.mediaId == state.current?.mediaId }?.positionMs
+
+    private fun leave(state: RelayStatus) {
+        leaving = state.current?.let { Leaving(it.itemId, it.mediaId, now().toEpochMilli()) }
+    }
+
+    /** Whether the server's now playing is the song [left]. */
+    private fun names(playing: TracksideSpeaker.NowPlaying, left: Leaving): Boolean {
+        if (left.itemId.isNotEmpty() && playing.itemId != null) return playing.itemId == left.itemId
+        val serverId = _status.value.serverId ?: return false
+        val id = playing.ref?.let { CatalogMedia.mediaId(serverId, it) } ?: playing.songId?.let { ServerLibrary.mediaId(serverId, it) }
+        return id == left.mediaId
     }
 
     private suspend fun endQuietly() {
@@ -1003,6 +1193,7 @@ class RelayEngine(
     }
 
     private fun reset() {
+        leaving = null
         warmedFor = null
         opening = null
         awaiting?.cancel()
@@ -1092,6 +1283,10 @@ class RelayEngine(
         const val SETTLE_READ_MS = 2_500L
         /** How long a held queue stays ready: inside the server's music system's pause timeout (30 s). */
         const val HELD_FOR_MS = 25_000L
+        /** Held audio that runs this close to the song's end plays on as a fresh start instead: the next song may already be in it. */
+        const val SPLICE_END_MS = 2_000L
+        /** How long reports naming the song a skip left are taken as from before it. */
+        const val LEAVING_MS = 10_000L
     }
 }
 
@@ -1112,64 +1307,97 @@ object RelayClock {
 }
 
 /**
- * Where the relay's item is as heard, for the player to show. While audio plays it runs from
- * the playlist's program dates and only forward; the server's reports move it only when they
- * disagree by more than [RESYNC_MS] (a seek or a correction elsewhere). While nothing plays
- * (paused, waiting for audio, a stall) it holds still where the audio was. It starts over on a
- * new song and on any move asked for here. Not thread safe: the player's thread only.
+ * Where the relay's item is as heard, for the player to show. What plays here is the truth:
+ * while audio plays the position runs from the playlist's program dates, forward only (but for a
+ * seek in what the player holds), and the server's reports never move it. A playlist new to the
+ * song starts from where this device put it ([RelayStatus.placed]: a seek, a skip, a resume),
+ * else from where it was, and only when nothing here knows (a first start elsewhere, a seek on
+ * another app) from where the server says. While nothing plays (paused, waiting for audio, a
+ * stall) it holds still. When a song gives way to the next in the same audio, the next starts
+ * where the last one's length runs out. Not thread safe: the player's thread only.
  */
 class RelayPosition {
     private class Anchor(val stream: String?, val audibleAtMs: Long, val positionMs: Long)
 
     private var item: Pair<Int, String?>? = null
+    private var length: Long? = null
     private var moved = -1L
     private var anchor: Anchor? = null
     private var shown: Long? = null
-    /** The server's report the anchor was taken from, so only a newer one can move it. */
-    private var report: Pair<Long, Long?>? = null
+    private var placed: RelayStatus.Placed? = null
+    /** Where the next playlist new to the song starts, for that playlist only when it names one. */
+    private var due: Pair<String?, Long>? = null
 
     /**
      * [audibleAtMs]: the program date of what plays now, when the player knows it. [playing]:
-     * audio is coming out now.
+     * audio is coming out now. [stream]: the playlist that audio is from.
      */
-    fun position(state: RelayStatus, serverNowMs: Long, audibleAtMs: Long?, playing: Boolean): Long {
+    fun position(state: RelayStatus, serverNowMs: Long, audibleAtMs: Long?, playing: Boolean, stream: String? = state.stream?.hls): Long {
         val key = state.index to state.current?.mediaId
-        if (key != item || state.moved != moved) {
-            item = key
+        if (state.moved != moved) {
             moved = state.moved
             anchor = null
             shown = null
-            report = null
+            due = null
+        } else if (key.second != item?.second) {
+            anchor = anchor?.let { old -> length?.let { Anchor(old.stream, old.audibleAtMs, old.positionMs - it) } }
+            shown = null
+            due = null
         }
-        val length = state.current?.durationMs?.takeIf { it > 0 } ?: Long.MAX_VALUE
-        if (!playing) return (shown ?: state.positionMs).coerceIn(0, length)
+        item = key
+        length = state.current?.durationMs?.takeIf { it > 0 }
+        val local = state.placed?.takeIf { it.mediaId == state.current?.mediaId }
+        if (local != placed) {
+            placed = local
+            if (local != null) {
+                shown = local.positionMs
+                due = null to local.positionMs
+            }
+        }
+        val max = length ?: Long.MAX_VALUE
+        if (!playing) return (shown ?: state.positionMs).coerceIn(0, max)
         val heard = audibleAtMs ?: (serverNowMs - state.latencyMs)
-        val reported = RelayClock.position(state, serverNowMs, heard)
-        val fresh = state.positionMs to state.positionAtMs
-        val carried = anchor?.takeIf { it.stream == state.stream?.hls }?.let { it.positionMs + (heard - it.audibleAtMs) }
-        val newer = fresh != report && state.positionAtMs != null
+        var carried = anchor?.takeIf { it.stream == stream }?.let { it.positionMs + (heard - it.audibleAtMs) }
+        val running = anchor
+        // Repeating one song, it starts over in the same audio where its length runs out.
+        if (carried != null && running != null && state.repeat == "one" && carried >= max) {
+            anchor = Anchor(running.stream, running.audibleAtMs, running.positionMs - max)
+            carried -= max
+            shown = null
+        }
+        val last = shown
         val position = when {
             carried == null -> {
-                // Audio from a new playlist: where the server says it is, else where it was held.
-                val base = if (state.positionAtMs != null) reported else shown ?: state.positionMs
-                anchor = Anchor(state.stream?.hls, heard, base)
-                report = fresh
+                val base = due?.takeIf { it.first == null || it.first == stream }?.second
+                    ?: if (state.positionAtMs != null) RelayClock.position(state, serverNowMs, heard) else last ?: state.positionMs
+                anchor = Anchor(stream, heard, base)
                 base
             }
-            newer && abs(reported - carried) > RESYNC_MS -> {
-                anchor = Anchor(state.stream?.hls, heard, reported)
-                report = fresh
-                reported
-            }
-            else -> maxOf(carried, shown ?: carried)
-        }.coerceIn(0, length)
+            last != null && carried < last - JUMP_MS -> carried
+            else -> maxOf(carried, last ?: carried)
+        }.coerceIn(0, max)
+        due = null
         shown = position
         return position
     }
 
+    /** The playlist [stream] takes over from the one playing, at [positionMs] in the song. */
+    fun continueOn(stream: String, positionMs: Long) {
+        due = stream to positionMs
+        shown = positionMs
+    }
+
+    /** Where in the song the audio of [stream] at program date [audibleAtMs] is, once its audio has played. */
+    fun contentAt(audibleAtMs: Long, stream: String?): Long? =
+        anchor?.takeIf { it.stream == stream }?.let { it.positionMs + (audibleAtMs - it.audibleAtMs) }
+
+    /** The program date in [stream] of [positionMs] in the song, once its audio has played. */
+    fun dateOf(positionMs: Long, stream: String?): Long? =
+        anchor?.takeIf { it.stream == stream }?.let { it.audibleAtMs + (positionMs - it.positionMs) }
+
     companion object {
-        /** A report further than this from what plays is a real move, not jitter. */
-        const val RESYNC_MS = 2_000L
+        /** Further back than this in the same playlist is a seek in what's held, not jitter. */
+        const val JUMP_MS = 500L
     }
 }
 

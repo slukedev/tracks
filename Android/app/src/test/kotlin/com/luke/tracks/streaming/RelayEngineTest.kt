@@ -15,6 +15,7 @@ import com.luke.tracks.library.trackside.TracksideSpeakerPatch
 import com.luke.tracks.library.trackside.TracksideSpeakerPlayRequest
 import com.luke.tracks.library.trackside.TracksideSpeakerPlayback
 import com.luke.tracks.library.trackside.TracksideSpeakerQueue
+import com.luke.tracks.library.trackside.SpeakerEvents
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -179,6 +180,110 @@ class RelayEngineTest {
         assertTrue(engine.status.value.moved > started)
     }
 
+    @Test fun pauseKeepsTheAudioHeldAndResumePlaysOnFromItWhileMusicAssistantStartsWhereItEnds() = runTest {
+        val relay = FakeRelay()
+        val engine = engine(relay)
+        engine.play(SERVER, kept, preview, emptyMap())
+        runCurrent()
+        val first = engine.status.value.stream!!
+        engine.streamPlaying(first.url)
+        engine.pause(heardMs = 12_345)
+        runCurrent()
+        assertFalse(engine.status.value.wantsToPlay)
+        assertEquals("the player keeps what it holds, paused", first, engine.status.value.stream)
+        assertEquals("pause", relay.sent.last())
+        engine.resume(heldUntilMs = 18_700)
+        runCurrent()
+        val resumed = engine.status.value
+        assertTrue(resumed.wantsToPlay)
+        assertEquals("the held audio plays at once", first, resumed.stream)
+        assertEquals(18_000L, resumed.spliceAtMs)
+        assertEquals("Music Assistant plays on from where the held audio ends, in whole seconds", "seek:18000", relay.sent.last())
+        val next = resumed.next!!
+        assertEquals("/api/v1/relay/h1/2/master.m3u8", next.hls)
+        engine.spliced(next.url, 18_000)
+        runCurrent()
+        val after = engine.status.value
+        assertEquals(next, after.stream)
+        assertNull(after.next)
+        assertNull(after.spliceAtMs)
+        assertEquals(18_000L, after.placed!!.positionMs)
+    }
+
+    @Test fun resumeWithNothingHeldPlaysOnFromWhereItPausedNotWhereMusicAssistantLags() = runTest {
+        val relay = FakeRelay()
+        val engine = engine(relay)
+        engine.play(SERVER, kept, preview, emptyMap())
+        runCurrent()
+        engine.pause(heardMs = 42_600)
+        runCurrent()
+        val moved = engine.status.value.moved
+        engine.resume()
+        runCurrent()
+        val resumed = engine.status.value
+        assertEquals("seek:42000", relay.sent.last())
+        assertEquals(42_000L, resumed.placed!!.positionMs)
+        assertTrue("the shown position starts over where the new audio starts", resumed.moved > moved)
+        assertEquals("/api/v1/relay/h1/2/master.m3u8", resumed.stream!!.hls)
+    }
+
+    @Test fun aSeekWhilePausedMovesOnlyHereUntilPlayAsksForIt() = runTest {
+        val relay = FakeRelay()
+        val engine = engine(relay)
+        engine.play(SERVER, kept, preview, emptyMap())
+        runCurrent()
+        engine.pause(heardMs = 5_000)
+        runCurrent()
+        engine.seek(90_500)
+        runCurrent()
+        assertEquals("pause", relay.sent.last())
+        assertEquals(90_000L, engine.status.value.placed!!.positionMs)
+        engine.resume()
+        runCurrent()
+        assertEquals("seek:90000", relay.sent.last())
+    }
+
+    @Test fun aSeekInWhatThePlayerHoldsAsksTheServerNothing() = runTest {
+        val relay = FakeRelay()
+        val engine = engine(relay)
+        engine.play(SERVER, kept, preview, emptyMap())
+        runCurrent()
+        val stream = engine.status.value.stream
+        val sent = relay.sent.toList()
+        engine.seekHere(14_200)
+        runCurrent()
+        assertEquals(sent, relay.sent)
+        assertEquals(stream, engine.status.value.stream)
+        assertEquals(14_200L, engine.status.value.placed!!.positionMs)
+    }
+
+    @Test fun aSkipShowsTheNextSongAtItsStartAndAReportFromBeforeItNeverPullsItBack() = runTest {
+        val relay = FakeRelay()
+        val engine = engine(relay)
+        engine.play(SERVER, kept, preview, emptyMap())
+        runCurrent()
+        engine.next()
+        runCurrent()
+        assertEquals("S", engine.status.value.current!!.title)
+        assertEquals(0L, engine.status.value.placed!!.positionMs)
+        assertEquals(ServerLibrary.mediaId(SERVER, "s1"), engine.status.value.placed!!.mediaId)
+        // Music Assistant hasn't moved yet: its report still names song A, 40 s in.
+        val stale = TracksideSpeaker(
+            id = "o1", kind = "phone", revision = 5,
+            playback = TracksideSpeaker.Playback(state = "playing", positionMs = 40_000, positionAt = "2026-01-01T00:00:00Z"),
+            nowPlaying = TracksideSpeaker.NowPlaying(title = "A", ref = "mc1.a"),
+        )
+        engine.handle(SERVER, TracksideEvent(SpeakerEvents.UPDATED, TracksideJson.encodeToString(TracksideSpeaker.serializer(), stale)))
+        runCurrent()
+        assertEquals("S", engine.status.value.current!!.title)
+        // Now it has: song S.
+        val moved = stale.copy(revision = 6, nowPlaying = TracksideSpeaker.NowPlaying(title = "S", songId = "s1"))
+        engine.handle(SERVER, TracksideEvent(SpeakerEvents.UPDATED, TracksideJson.encodeToString(TracksideSpeaker.serializer(), moved)))
+        runCurrent()
+        assertEquals("S", engine.status.value.current!!.title)
+        assertEquals(1, engine.status.value.index)
+    }
+
     @Test fun playStraightAfterANewQueueStartsOneSession() = runTest {
         val relay = FakeRelay()
         val engine = engine(relay)
@@ -208,7 +313,7 @@ class RelayEngineTest {
         engine.seek(90_000)
         runCurrent()
         assertEquals("seek:90000", relay.sent.last())
-        assertEquals(90_000L, engine.status.value.positionMs)
+        assertEquals(90_000L, engine.status.value.placed!!.positionMs)
         assertEquals("/api/v1/relay/h1/2/master.m3u8", engine.status.value.stream!!.hls)
     }
 
