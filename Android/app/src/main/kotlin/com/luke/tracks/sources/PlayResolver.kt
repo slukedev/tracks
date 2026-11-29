@@ -143,6 +143,21 @@ class PlayResolver(
     }
 
     /**
+     * Whether a music service plays the song before any copy of yours or Get: then it's the
+     * service's to keep, and the server isn't asked to fetch it.
+     */
+    fun playsFromService(wanted: WantedSong): Boolean {
+        for (step in steps(wanted)) {
+            when (step) {
+                is Step.Copy -> if (canPlay(step.song.mediaId)) return false
+                is Step.Picked, is Step.Look -> return true
+                is Step.Get -> return false
+            }
+        }
+        return false
+    }
+
+    /**
      * Each song in turn, a few looked up at once; [first] goes first, so it's ready soonest. Past
      * the first, a song you have that would wait on a lookup comes as your copy for now: the
      * player looks it up as it comes near ([resolve]), so the queue starts without waiting on all of it.

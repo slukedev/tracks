@@ -120,6 +120,16 @@ class PlayResolverTest {
         assertTrue(setup.resolver.looksUp(setup.wanted()))
     }
 
+    @Test fun aSongPlaysFromAServiceOnlyWhenOneComesBeforeYourCopiesAndGet() {
+        assertTrue(Setup(listOf(apple, get)).resolver.playsFromService(Setup(listOf(apple, get)).wanted()))
+        val getFirst = Setup(listOf(get, apple))
+        assertFalse(getFirst.resolver.playsFromService(getFirst.wanted()))
+        val yours = Setup(listOf(home, apple), owned = listOf(song("subsonic:home:9")))
+        assertFalse(yours.resolver.playsFromService(yours.wanted()))
+        val noService = Setup(listOf(apple, get), streamers = emptyList())
+        assertFalse(noService.resolver.playsFromService(noService.wanted()))
+    }
+
     @Test fun noMatchOnTheServicePlaysYourCopy() = runBlocking {
         val setup = Setup(listOf(apple, home), owned = listOf(song("subsonic:home:9")), answers = mapOf("am1" to { null }))
         assertEquals("subsonic:home:9", setup.played())

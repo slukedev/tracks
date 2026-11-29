@@ -28,6 +28,7 @@ import com.luke.tracks.playback.PlayableSong
 import com.luke.tracks.playback.SongsToGet
 import com.luke.tracks.playback.ToPlay
 import com.luke.tracks.sources.WantedSong
+import com.luke.tracks.streaming.playResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -966,9 +967,11 @@ class ServerPicksService(
         return ServerLinks.coverUrl(server.id, cover, 300)
     }
 
-    override fun canKeep(song: ServerSong): Boolean =
-        if (song.song.isNew) offers[song.serverId]?.second == NewSongs.Offered
+    override fun canKeep(song: ServerSong): Boolean {
+        val fetches = if (song.song.isNew) offers[song.serverId]?.second == NewSongs.Offered
         else octo.capability(song.serverId) == FetchCapability.Fetches
+        return fetches && !graph.playResolver.playsFromService(wanted(song))
+    }
 
     override suspend fun keep(song: ServerSong): String {
         val server = server(song.serverId) ?: return "That server isn't set up anymore"
