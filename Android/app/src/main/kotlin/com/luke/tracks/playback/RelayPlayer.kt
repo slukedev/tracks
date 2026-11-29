@@ -23,9 +23,9 @@ import com.google.common.util.concurrent.SettableFuture
 import com.luke.tracks.library.trackside.TracksideSpeakerPlayRequest
 import com.luke.tracks.net.ServerLinks
 import com.luke.tracks.streaming.CatalogMedia
-import com.luke.tracks.streaming.RelayClock
 import com.luke.tracks.streaming.RelayEngine
 import com.luke.tracks.streaming.RelayItem
+import com.luke.tracks.streaming.RelayPosition
 import com.luke.tracks.streaming.RelayStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -72,6 +72,7 @@ class RelayPlayer(
     private var status: RelayStatus = engine.status.value
     private var loaded: String? = null
     private val window = Timeline.Window()
+    private val heardPosition = RelayPosition()
 
     /** Services by id, for each song's source: set by whoever starts the queue. */
     var services: () -> Map<String, String> = { emptyMap() }
@@ -197,28 +198,30 @@ class RelayPlayer(
             .build()
     }
 
-    /** Where the item is as heard: from the playlist's program date while it plays, else the server's clock less the latency. */
+    /** Where the item is as heard: from the playlist's program date while it plays, held still while it doesn't. */
     private fun position(): Long {
-        val s = status
+        val playing = audio.isPlaying
         var audible: Long? = null
-        if (audio.isPlaying) {
+        if (playing) {
             val timeline = audio.currentTimeline
             if (!timeline.isEmpty) {
                 timeline.getWindow(audio.currentMediaItemIndex, window)
                 if (window.windowStartTimeMs != C.TIME_UNSET) audible = window.windowStartTimeMs + audio.currentPosition
             }
         }
-        return RelayClock.position(s, engine.serverNowMs(), audible)
+        val now = engine.serverNowMs()
+        if (audible != null) loaded?.let { engine.heard(it, now - audible) }
+        return heardPosition.position(status, now, audible, playing)
     }
 
     // MARK: What the session asks
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> =
-        (if (playWhenReady) engine.resume() else engine.pause()).asFuture()
+        (if (playWhenReady) engine.resume() else engine.pause(position())).asFuture()
 
     override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
 
-    override fun handleStop(): ListenableFuture<*> = engine.pause().asFuture()
+    override fun handleStop(): ListenableFuture<*> = engine.pause(position()).asFuture()
 
     override fun handleRelease(): ListenableFuture<*> {
         audio.release()
@@ -236,7 +239,7 @@ class RelayPlayer(
         }
         val done = when {
             seekCommand == Player.COMMAND_SEEK_TO_NEXT || seekCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> engine.next()
-            seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS || seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> engine.previous()
+            seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS || seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> engine.previous(position())
             mediaItemIndex != C.INDEX_UNSET && mediaItemIndex != current -> engine.jump(mediaItemIndex)
             else -> engine.seek(if (positionMs == C.TIME_UNSET) 0 else positionMs)
         }
@@ -497,7 +500,7 @@ class RelayPlayer(
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             // Another app took the audio for good, or headphones came out: that's a pause, said to the server too.
             if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)) {
-                engine.pause()
+                engine.pause(position())
             }
             invalidateState()
         }

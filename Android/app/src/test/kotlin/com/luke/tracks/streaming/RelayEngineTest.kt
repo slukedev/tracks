@@ -164,6 +164,21 @@ class RelayEngineTest {
         assertEquals("play", relay.sent.last())
     }
 
+    @Test fun pauseHoldsWhereThePlayerHeardItAndAMoveStartsTheShownPositionOver() = runTest {
+        val relay = FakeRelay()
+        val engine = engine(relay)
+        engine.play(SERVER, kept, preview, emptyMap())
+        runCurrent()
+        val started = engine.status.value.moved
+        engine.pause(heardMs = 12_345)
+        runCurrent()
+        assertEquals(12_345L, engine.status.value.positionMs)
+        assertEquals("a pause is no move", started, engine.status.value.moved)
+        engine.seek(30_000)
+        runCurrent()
+        assertTrue(engine.status.value.moved > started)
+    }
+
     @Test fun playStraightAfterANewQueueStartsOneSession() = runTest {
         val relay = FakeRelay()
         val engine = engine(relay)
