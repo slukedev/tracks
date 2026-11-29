@@ -111,6 +111,16 @@ interface PlayerController {
     fun playFromSearch(query: String)
 }
 
+/**
+ * Where a new queue plays when it shouldn't start here: on the chosen speaker. Each call
+ * returns at once; true means it's taken, and nothing starts on this device.
+ */
+interface PlayRouter {
+    fun play(songs: List<PlayableSong>, startIndex: Int, origin: QueueOrigin?, shuffle: Boolean): Boolean
+    fun playNext(song: PlayableSong): Boolean
+    fun addToQueue(song: PlayableSong): Boolean
+}
+
 /** What Tracks Radio is doing, for the player's screens. */
 data class RadioState(
     /** Songs the station put in the queue, by media id, with why each came up. */

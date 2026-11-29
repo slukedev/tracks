@@ -54,6 +54,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -140,27 +141,7 @@ fun TvNowPlayingScreen(onClose: () -> Unit) {
     val devicesUi by devices.state.collectAsStateWithLifecycle()
     val actions = remember(devices) { ModelDeviceActions(devices) }
     LaunchedEffect(devices) { devices.opened() }
-    // While a speaker plays, the player shows and steers it instead.
-    val casting = devicesUi.casting
-    if (casting != null) {
-        val speaker = rememberSpeakerPlayer(casting, devices)
-        val speakerState by speaker.state.collectAsStateWithLifecycle()
-        TvNowPlaying(
-            state = speakerState,
-            position = speaker.position,
-            player = speaker,
-            radio = null,
-            marks = SongMarks(false, false),
-            onLike = {},
-            onHearLess = { _, _ -> },
-            onClose = onClose,
-            devices = devicesUi,
-            deviceActions = actions,
-            castingTo = casting,
-        )
-        return
-    }
-    TvNowPlaying(
+    TvNowPlayingSwitch(
         state = state,
         position = player.position,
         player = player,
@@ -172,8 +153,51 @@ fun TvNowPlayingScreen(onClose: () -> Unit) {
         },
         onClose = onClose,
         service = rememberServiceOf(state.current?.mediaId),
-        devices = devicesUi.takeIf { it.offered },
+        devices = devicesUi,
         deviceActions = actions,
+        speakerPlayer = { rememberSpeakerPlayer(it, devices) },
+    )
+}
+
+/**
+ * This TV's player, or the chosen speaker's while it has something on: the player shows and
+ * steers it instead.
+ */
+@Composable
+fun TvNowPlayingSwitch(
+    state: PlayerState,
+    position: StateFlow<Long>,
+    player: PlayerController,
+    radio: RadioState?,
+    marks: SongMarks,
+    onLike: () -> Unit,
+    onHearLess: (identity: String, less: Boolean) -> Unit,
+    onClose: () -> Unit,
+    service: TracksideCatalogService?,
+    devices: DevicesUi,
+    deviceActions: TvDeviceActions,
+    speakerPlayer: @Composable (SpeakerUi) -> SpeakerPlayer,
+) {
+    val casting = devices.casting
+    // One call site whichever it shows: choosing a speaker changes what the player draws, not
+    // the player itself, so Play On stays open and focus stays where the remote left it.
+    val speaker = casting?.let { speakerPlayer(it) }
+    // Read from the speaker now, not on the player's next update, so the song is never missing
+    // for a frame (which would put the player away).
+    val speakerState = remember(casting) { casting?.let(SpeakerPlayer::stateOf) }
+    TvNowPlaying(
+        state = speakerState ?: state,
+        position = speaker?.position ?: position,
+        player = speaker ?: player,
+        radio = radio.takeIf { speaker == null },
+        marks = if (speaker == null) marks else SongMarks(false, false),
+        onLike = if (speaker == null) onLike else ({}),
+        onHearLess = if (speaker == null) onHearLess else ({ _, _ -> }),
+        onClose = onClose,
+        service = service.takeIf { speaker == null },
+        devices = devices.takeIf { it.offered || casting != null },
+        deviceActions = deviceActions,
+        castingTo = casting,
     )
 }
 
@@ -242,6 +266,17 @@ private fun Player(
     val memory = rememberFocusMemory()
     memory.ClaimFocus(fallback = memory.requester(PlayKey))
     var panel by remember { mutableStateOf<Panel?>(null) }
+    // A speaker coming or going takes away actions it can't do; if one had focus, Play takes it.
+    var focusInside by remember { mutableStateOf(false) }
+    val speakerKey = castingTo?.key
+    val firstSpeakerKey = remember { speakerKey }
+    var speakerChanged by remember { mutableStateOf(false) }
+    LaunchedEffect(speakerKey) {
+        if (!speakerChanged && speakerKey == firstSpeakerKey) return@LaunchedEffect
+        speakerChanged = true
+        repeat(2) { withFrameNanos { } }
+        if (!focusInside) memory.requester(PlayKey).requestFocus()
+    }
     val touches = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST) }
     val idle by rememberIdleFrame(touches, enabled = panel == null)
     var swallowed by remember { mutableStateOf<Key?>(null) }
@@ -258,6 +293,7 @@ private fun Player(
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
+            .onFocusChanged { focusInside = it.hasFocus }
             .background(
                 Brush.linearGradient(
                     0f to lerp(scheme.surface, scheme.primaryContainer, 0.55f),

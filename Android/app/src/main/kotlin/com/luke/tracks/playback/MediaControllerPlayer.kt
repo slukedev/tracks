@@ -157,7 +157,17 @@ class MediaControllerPlayer(private val context: Context) : PlayerController {
         songs.forEach { known[it.mediaId] = it }
     }
 
+    /** Takes new queues to the chosen speaker; set once the speakers start. */
+    @Volatile var router: PlayRouter? = null
+
     override fun play(songs: List<PlayableSong>, startIndex: Int, origin: QueueOrigin?, shuffle: Boolean) {
+        if (songs.isEmpty()) return
+        if (router?.play(songs, startIndex, origin, shuffle) == true) return
+        playHere(songs, startIndex, origin, shuffle)
+    }
+
+    /** [play] on this device, whatever speaker is chosen. */
+    fun playHere(songs: List<PlayableSong>, startIndex: Int, origin: QueueOrigin?, shuffle: Boolean) {
         if (songs.isEmpty()) return
         remember(songs)
         PlaybackBridge.origin.value = origin
@@ -172,6 +182,7 @@ class MediaControllerPlayer(private val context: Context) : PlayerController {
     }
 
     override fun playNext(song: PlayableSong) {
+        if (router?.playNext(song) == true) return
         remember(listOf(song))
         run {
             if (mediaItemCount == 0) {
@@ -183,6 +194,7 @@ class MediaControllerPlayer(private val context: Context) : PlayerController {
     }
 
     override fun addToQueue(song: PlayableSong) {
+        if (router?.addToQueue(song) == true) return
         remember(listOf(song))
         run {
             if (mediaItemCount == 0) {

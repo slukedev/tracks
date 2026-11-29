@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -24,6 +25,13 @@ import com.luke.tracks.data.AppSettings
 import com.luke.tracks.data.ColorChoice
 import com.luke.tracks.data.ThemeChoice
 import com.luke.tracks.graph
+import com.luke.tracks.playback.PlayerState
+import com.luke.tracks.ui.devices.devicesViewModel
+import com.luke.tracks.ui.tv.nowplaying.SpeakerPlayer
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import com.luke.tracks.ui.tv.theme.LocalReducedMotion
 import com.luke.tracks.ui.tv.theme.TvTracksTheme
 import com.luke.tracks.ui.tv.theme.reducedMotion
@@ -49,8 +57,23 @@ fun TvEntry(navigator: TvNavigator) {
         animate = !reduced,
     ) {
         CompositionLocalProvider(LocalReducedMotion provides reduced) {
-            TvFrame { TvScreens.gate { TvShell(navigator) } }
+            TvFrame { TvScreens.gate { TvShell(navigator, rememberShownPlayerState()) } }
         }
+    }
+}
+
+/**
+ * What the rail's Now Playing shows: the chosen speaker's song while it has one on, else this
+ * TV's, so the way back to the player is there whichever is playing.
+ */
+@Composable
+private fun rememberShownPlayerState(): StateFlow<PlayerState> {
+    val player = LocalContext.current.graph.player
+    val devices = devicesViewModel()
+    val scope = rememberCoroutineScope()
+    return remember(player, devices, scope) {
+        combine(player.state, devices.state) { local, ui -> ui.casting?.let(SpeakerPlayer::stateOf) ?: local }
+            .stateIn(scope, SharingStarted.WhileSubscribed(5_000), devices.state.value.casting?.let(SpeakerPlayer::stateOf) ?: player.state.value)
     }
 }
 

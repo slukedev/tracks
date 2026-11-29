@@ -73,11 +73,16 @@ import com.luke.tracks.ui.tv.theme.LocalReducedMotion
 import com.luke.tracks.ui.tv.theme.TvLayout
 import com.luke.tracks.ui.tv.theme.TvMotion
 import com.luke.tracks.ui.tv.theme.TvTracksTheme
+import com.luke.tracks.speakers.SpeakersState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.tracks_engine.Mix
@@ -88,7 +93,12 @@ import androidx.compose.material3.MaterialTheme as M3Theme
  * from the press until the player moves (or a few seconds pass with nothing to show for it).
  */
 @Stable
-class PendingPlay internal constructor(private val player: PlayerController, private val scope: CoroutineScope) {
+class PendingPlay internal constructor(
+    private val player: PlayerController,
+    private val scope: CoroutineScope,
+    /** The speakers, when a play can go to the chosen one instead of this TV. */
+    private val speakers: StateFlow<SpeakersState>? = null,
+) {
     var key: Any? by mutableStateOf(null)
         private set
     private var watch: Job? = null
@@ -98,12 +108,15 @@ class PendingPlay internal constructor(private val player: PlayerController, pri
     /** Shows the ring on [key] at once, then runs [start], which only posts to the player. */
     fun run(key: Any, start: () -> Unit) {
         val before = player.state.value.let { Triple(it.current?.mediaId, it.origin, it.isPlaying) }
+        val speakerBefore = speakers?.value?.casting?.nowPlaying
         this.key = key
         start()
         watch?.cancel()
         watch = scope.launch {
             withTimeoutOrNull(PendingMs) {
-                player.state.first { Triple(it.current?.mediaId, it.origin, it.isPlaying) != before && !it.isLoading }
+                val here = player.state.filter { Triple(it.current?.mediaId, it.origin, it.isPlaying) != before && !it.isLoading }
+                val there = speakers?.filter { it.casting?.nowPlaying != speakerBefore && it.connecting.isEmpty() } ?: emptyFlow()
+                merge(here.map { }, there.map { }).first()
             }
             this@PendingPlay.key = null
         }
@@ -123,7 +136,8 @@ class PendingPlay internal constructor(private val player: PlayerController, pri
 fun rememberPendingPlay(): PendingPlay {
     val player = LocalContext.current.graph.player
     val scope = rememberCoroutineScope()
-    return remember(player, scope) { PendingPlay(player, scope) }
+    val speakers = com.luke.tracks.speakers.Speakers.of(LocalContext.current.graph)?.state
+    return remember(player, scope, speakers) { PendingPlay(player, scope, speakers) }
 }
 
 /** The library's lookups, kept current: what plays here, by identity, album and artist. */

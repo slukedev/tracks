@@ -87,16 +87,26 @@ interface LocalHandoff {
 
     /** The speaker couldn't take it: play here again. */
     fun resumeHere()
+
+    /** A queue sent straight to the speaker, never started here: it plays here if refused, whether or not anything was paused. */
+    val notStartedHere: Boolean get() = false
 }
+
+/** The chosen speaker, and when it last played (epoch milliseconds), for how long it stays chosen. */
+data class ChosenSpeaker(val key: SpeakerKey, val playedAtMs: Long)
 
 /** Which speaker is chosen, kept across the app being closed by the system. */
 interface ActiveSpeakerStore {
-    fun load(): SpeakerKey?
-    fun save(key: SpeakerKey?)
+    fun load(): ChosenSpeaker?
+    fun save(chosen: ChosenSpeaker?)
 }
 
 /**
  * Your servers' speakers: listed, controlled and kept up to date from each server's events.
+ *
+ * A chosen speaker stays chosen, through restarts and the speaker dropping out for a while,
+ * until you choose another or this device, it's gone from the server, or nothing has played
+ * on it for [IDLE_RELEASE_MS].
  *
  * Every control answers at once: a command's effect shows before it's sent, the server's own
  * expectation (its `202`) replaces that guess, and the speaker's next update is the truth. A
@@ -131,7 +141,12 @@ class SpeakersRepository(
     // Touched only on [work].
     private val records = LinkedHashMap<String, Record>()
     private var names = emptyMap<String, String>()
-    private var active: SpeakerKey? = store.load()
+    private var active: SpeakerKey? = null
+    /** When the chosen speaker last played, or was chosen. */
+    private var playedAtMs = 0L
+    private var savedPlayedAtMs = 0L
+    private var expiry: Job? = null
+    private var chosenPlaying = false
     private var tokens = 0L
     private val slides = HashMap<Pair<SpeakerKey, SpeakerControl>, Channel<Long>>()
     private val earlyOutcomes = LinkedHashMap<String, SpeakerEvents.Command>()
@@ -161,6 +176,18 @@ class SpeakersRepository(
         /** For a queue moved here from the phone: play there again if the speaker couldn't take it. */
         val onFailure: (() -> Unit)? = null,
     )
+
+    init {
+        val chosen = store.load()
+        if (chosen != null && now().toEpochMilli() - chosen.playedAtMs < IDLE_RELEASE_MS) {
+            active = chosen.key
+            playedAtMs = chosen.playedAtMs
+            savedPlayedAtMs = chosen.playedAtMs
+            scope.launch(work) { followChosen() }
+        } else if (chosen != null) {
+            store.save(null)
+        }
+    }
 
     // MARK: Servers and events
 
@@ -303,9 +330,9 @@ class SpeakersRepository(
         // A command the server finished is shown by this update once it's newer than what it expected from.
         record.pending.entries.removeAll { (key, pending) -> key.first == speaker.id && pending.done && speaker.revision > pending.baseRevision }
         val key = SpeakerKey(record.serverId, speaker.id)
+        // It stays chosen: a speaker back within the idle time plays what comes next.
         if (active == key && old?.availabilityValue != TracksideSpeaker.Availability.Unavailable && speaker.availabilityValue == TracksideSpeaker.Availability.Unavailable) {
             say("${speaker.label} went offline.", key)
-            setActive(null)
         }
     }
 
@@ -362,10 +389,8 @@ class SpeakersRepository(
             ServerSpeakers.Status.Unavailable -> {
                 record.confirmed.clear()
                 record.pending.clear()
-                if (active?.serverId == record.serverId) {
-                    say("Speakers aren't available right now.", active)
-                    setActive(null)
-                }
+                // The chosen speaker stays chosen for when they're back.
+                if (active?.serverId == record.serverId) say("Speakers aren't available right now.", active)
             }
             else -> Unit
         }
@@ -389,16 +414,63 @@ class SpeakersRepository(
 
     /** Back to this phone in the players; whatever is on the speaker keeps playing. */
     fun release() {
-        scope.launch(work) {
-            setActive(null)
-            publish()
-        }
+        scope.launch(work) { releaseNow() }
+    }
+
+    /** [release], done by the time it returns, so what plays next plays here. */
+    suspend fun releaseNow() = withContext(work) {
+        setActive(null)
+        publish()
     }
 
     private fun setActive(key: SpeakerKey?) {
-        if (active == key) return
+        if (active != key) {
+            expiry?.cancel()
+            expiry = null
+            chosenPlaying = false
+        }
         active = key
-        store.save(key)
+        playedAtMs = now().toEpochMilli()
+        saveChoice()
+    }
+
+    private fun saveChoice() {
+        store.save(active?.let { ChosenSpeaker(it, playedAtMs) })
+        savedPlayedAtMs = playedAtMs
+    }
+
+    /**
+     * The idle clock: playing (or starting to) keeps the chosen speaker chosen; once nothing
+     * has played on it for [IDLE_RELEASE_MS], this device is chosen again.
+     */
+    private fun followChosen() {
+        val key = active ?: return
+        val speaker = _state.value.speaker(key)
+        val playing = key in _state.value.connecting ||
+            speaker?.stateValue == TracksideSpeaker.State.Playing || speaker?.stateValue == TracksideSpeaker.State.Buffering
+        if (playing == chosenPlaying && (playing || expiry?.isActive == true)) return
+        // Playing, or just stopped: it played until now, however long since it last said so.
+        if (playing || chosenPlaying) playedAtMs = now().toEpochMilli()
+        chosenPlaying = playing
+        expiry?.cancel()
+        expiry = scope.launch(work) {
+            if (playing) {
+                // Saved now and then while it plays, so a restart knows it played lately.
+                saveChoice()
+                while (true) {
+                    delay(SAVE_EVERY_MS)
+                    playedAtMs = now().toEpochMilli()
+                    saveChoice()
+                }
+            }
+            if (playedAtMs != savedPlayedAtMs) saveChoice()
+            delay((playedAtMs + IDLE_RELEASE_MS - now().toEpochMilli()).coerceAtLeast(0))
+            if (active == key) {
+                expiry = null
+                setActive(null)
+                publish()
+            }
+        }
     }
 
     // MARK: Commands
@@ -464,12 +536,40 @@ class SpeakersRepository(
                 coalesce = false,
                 onAccepted = { paused = handoff?.pauseForSpeaker() == true },
                 onFailure = {
-                    // Back to the phone: it plays again, and the players show it.
-                    if (paused) handoff?.resumeHere()
-                    if (active == key) setActive(null)
+                    // Back to the phone: the players show it, then it plays again.
+                    if (active == key) {
+                        setActive(null)
+                        publish()
+                    }
+                    if (paused || handoff?.notStartedHere == true) handoff?.resumeHere()
                 },
             ) { it.play(key.speakerId, request) }
         }
+    }
+
+    /** Adds to what the speaker plays ([request]'s mode next or add): its queue's next update shows it. */
+    fun enqueue(key: SpeakerKey, request: TracksideSpeakerPlayRequest) {
+        scope.launch(work) {
+            val client = clientFor(key.serverId)
+            val failure = if (client == null) {
+                IOException("no client")
+            } else {
+                try {
+                    withContext(io) { client.play(key.speakerId, request) }
+                    null
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    error
+                }
+            }
+            if (failure != null) say(refusalText(_state.value.speaker(key)?.label ?: "The speaker", failure), key)
+        }
+    }
+
+    /** Says that what was asked for can't play on [key], which plays it here instead. */
+    fun cantPlay(key: SpeakerKey) {
+        scope.launch(work) { say("That can't play on ${_state.value.speaker(key)?.label ?: "the speaker"}.", key) }
     }
 
     /** Up Next on the speaker, from the song on now. */
@@ -631,6 +731,7 @@ class SpeakersRepository(
             record.pending.values.filter { it.change is SpeakerChange.Play }.map { SpeakerKey(record.serverId, it.speakerId) }
         }.toSet()
         _state.value = SpeakersState(servers, active, connecting)
+        followChosen()
     }
 
     private fun Pending.toShown() = SpeakerDisplay.Shown(speakerId, change, expected)
@@ -660,6 +761,12 @@ class SpeakersRepository(
     companion object {
         /** Sliders send at most ten values a second, as the server asks. */
         const val SLIDER_INTERVAL_MS = 100L
+
+        /** How long a chosen speaker stays chosen with nothing playing on it. */
+        const val IDLE_RELEASE_MS = 30 * 60_000L
+
+        /** How often, while it plays, the chosen speaker's last play is saved for a restart. */
+        private const val SAVE_EVERY_MS = 60_000L
     }
 }
 
