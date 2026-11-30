@@ -216,6 +216,22 @@ class SpeakersRepositoryTest {
         assertEquals(listOf("Bedroom couldn't do that."), said.map { it.text })
     }
 
+    @Test fun aSpeakerTheServerMayNotUseSaysSo() = runTest {
+        val client = FakeClient().apply { commandId = "j8r94fwwwtm0mgm02w6gx" }
+        val repository = repository(client)
+        val said = messages(repository)
+        repository.pause(BEDROOM)
+        runCurrent()
+        val refused = fixture("speaker-command-event.json").replace(
+            "\"code\": \"command_failed\"",
+            "\"code\": \"command_failed\", \"reason\": \"speaker_not_allowed\"",
+        )
+        assertTrue(refused.contains("speaker_not_allowed"))
+        repository.event("speaker_command", refused)
+        runCurrent()
+        assertEquals(listOf("Music Assistant doesn't let your server use Bedroom."), said.map { it.text })
+    }
+
     @Test fun anOutcomeArrivingBeforeTheAnswerStillCounts() = runTest {
         val client = FakeClient().apply {
             commandId = "j8r94fwwwtm0mgm02w6gx"

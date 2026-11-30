@@ -373,7 +373,7 @@ class SpeakersRepository(
             val name = record.confirmed[pending.speakerId]?.label ?: "The speaker"
             val error = event.error
             val service = error?.serviceId?.let { serviceName(record.serverId, it) }
-            val line = error?.reason?.let { com.luke.tracks.streaming.RelayWords.serviceReason(it, service, error.holderName) } ?: failureText(name, error?.code)
+            val line = error?.reason?.let { com.luke.tracks.streaming.RelayWords.serviceReason(it, service, error.holderName) } ?: failureText(name, error?.code, error?.reason)
             say(line, SpeakerKey(record.serverId, pending.speakerId))
             return
         }
@@ -735,6 +735,13 @@ class SpeakersRepository(
     }
 
     private fun Pending.toShown() = SpeakerDisplay.Shown(speakerId, change, expected)
+
+    private fun failureText(name: String, code: String?, reason: String?) = when {
+        reason == "speaker_not_allowed" -> "Music Assistant doesn't let your server use $name."
+        reason == "invalid_command" -> "$name can't do that right now."
+        reason == "queue_empty" -> "Nothing is queued on $name."
+        else -> failureText(name, code)
+    }
 
     private fun failureText(name: String, code: String?) = when (code) {
         "speakers_unavailable" -> "Speakers aren't available right now."

@@ -57,6 +57,8 @@ enum class ServiceStanding {
     Ready,
     /** Its account needs signing in again, on the server. */
     SignedOut,
+    /** Set up on the server's Music Assistant, but not shared with the user Trackside uses. */
+    NotShared,
     /** The server can't reach it, or Tracks can't reach the server. */
     Unavailable,
     ;
@@ -65,6 +67,7 @@ enum class ServiceStanding {
     val word: String? get() = when (this) {
         Ready -> null
         SignedOut -> "Signed Out"
+        NotShared -> "Not Shared"
         Unavailable -> "Unavailable"
     }
 
@@ -72,6 +75,7 @@ enum class ServiceStanding {
     fun help(name: String): String? = when (this) {
         Ready -> null
         SignedOut -> "Sign in to $name again on your server. It plays from here once it's back."
+        NotShared -> "Share $name with Trackside's user in Music Assistant. It plays from here once it's shared."
         Unavailable -> "Your server can't reach $name right now. It plays from here once it's back."
     }
 
@@ -79,6 +83,7 @@ enum class ServiceStanding {
         fun of(server: StreamingServer, service: TracksideCatalogService): ServiceStanding = when {
             server.status == StreamingServer.Status.Unavailable || server.status == StreamingServer.Status.Unreachable -> Unavailable
             service.account.state == "signed_out" -> SignedOut
+            service.account.state == "not_shared" -> NotShared
             service.isSignedIn -> Ready
             else -> Unavailable
         }
