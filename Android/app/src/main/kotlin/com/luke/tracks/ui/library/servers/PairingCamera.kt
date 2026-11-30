@@ -85,6 +85,7 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import com.luke.tracks.net.Logs
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -268,7 +269,14 @@ private fun CameraFeed(
         DisposableEffect(provider, lifecycleOwner) {
             val main = ContextCompat.getMainExecutor(context)
             val analysisThread = Executors.newSingleThreadExecutor()
-            val scanner = BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
+            val scanner = runCatching {
+                BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
+            }.onFailure { Logs.e("Can't start the code reader", it) }.getOrNull()
+            if (scanner == null) {
+                analysisThread.shutdown()
+                unavailable()
+                return@DisposableEffect onDispose {}
+            }
             var active = true
             val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
             val analysis = ImageAnalysis.Builder()
@@ -279,19 +287,20 @@ private fun CameraFeed(
                         .build(),
                 )
                 .build()
-            analysis.setAnalyzer(analysisThread, PairingCodeAnalyzer(scanner, main) { if (active) code(it) })
+            analysis.setAnalyzer(analysisThread, PairingCodeAnalyzer(scanner, main, onFailed = { if (active) unavailable() }) { if (active) code(it) })
 
             fun start() {
                 val selector = when {
                     runCatching { provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) }.getOrDefault(false) -> CameraSelector.DEFAULT_BACK_CAMERA
                     else -> CameraSelector.DEFAULT_FRONT_CAMERA
                 }
-                camera = runCatching { provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis) }.getOrNull()
-                camera?.let { flash(it.cameraInfo.hasFlashUnit()) } ?: unavailable()
+                camera = runCatching { provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis) }
+                    .onFailure { Logs.e("Can't open the camera", it) }.getOrNull()
+                camera?.let { flash(runCatching { it.cameraInfo.hasFlashUnit() }.getOrDefault(false)) } ?: unavailable()
             }
 
             fun stop() {
-                provider.unbind(preview, analysis)
+                runCatching { provider.unbind(preview, analysis) }
                 camera = null
             }
 
@@ -309,12 +318,15 @@ private fun CameraFeed(
                 stop()
                 analysis.clearAnalyzer()
                 analysisThread.shutdown()
-                scanner.close()
+                runCatching { scanner.close() }
             }
         }
     }
 
-    LaunchedEffect(camera, torchOn) { camera?.cameraControl?.enableTorch(torchOn) }
+    LaunchedEffect(camera, torchOn) {
+        val shown = camera ?: return@LaunchedEffect
+        if (torchOn || shown.cameraInfo.hasFlashUnit()) runCatching { shown.cameraControl.enableTorch(torchOn) }
+    }
 
     AndroidView(factory = { previewView }, modifier = modifier)
 }
@@ -326,6 +338,7 @@ private fun CameraFeed(
 private class PairingCodeAnalyzer(
     private val scanner: BarcodeScanner,
     private val main: Executor,
+    private val onFailed: () -> Unit,
     private val onCode: (ScannedCode) -> Unit,
 ) : ImageAnalysis.Analyzer {
     private val found = AtomicBoolean(false)
@@ -337,7 +350,18 @@ private class PairingCodeAnalyzer(
             image.close()
             return
         }
-        scanner.process(InputImage.fromMediaImage(frame, image.imageInfo.rotationDegrees))
+        // A throw here would end the app from the camera's own thread, so a failure closes the scanner instead.
+        val reading = runCatching { scanner.process(InputImage.fromMediaImage(frame, image.imageInfo.rotationDegrees)) }.getOrElse {
+            Logs.e("Can't read the camera's picture", it)
+            image.close()
+            if (found.compareAndSet(false, true)) main.execute(onFailed)
+            return
+        }
+        reading
+            .addOnFailureListener(main) { error ->
+                Logs.e("The code reader failed", error)
+                if (found.compareAndSet(false, true)) onFailed()
+            }
             .addOnSuccessListener(main) { codes ->
                 if (found.get()) return@addOnSuccessListener
                 val code = ScannedCode.of(codes.map { it.rawValue }) ?: return@addOnSuccessListener
