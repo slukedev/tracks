@@ -1,7 +1,13 @@
 package com.luke.tracks.ui.library.servers
 
-import com.luke.tracks.system.isTv
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.luke.tracks.system.isTv
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -11,16 +17,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.google.android.gms.common.moduleinstall.ModuleInstall
-import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.luke.tracks.ui.sources.openAppSettings
 import com.luke.tracks.graph
 import com.luke.tracks.library.CombinedLibrary
 import com.luke.tracks.library.ServerAddress
@@ -29,46 +34,59 @@ import com.luke.tracks.library.trackside.PairingPayload
 import kotlinx.coroutines.launch
 
 /**
- * Scans a pairing QR code with Google's code scanner, which shows its own camera screen and
- * needs no camera permission. Hands over the link it read; [onProblem] says why it couldn't.
+ * Remembers a scanner to start from a button. It asks for the camera, then opens a full-screen
+ * camera that hands over the first pairing link it reads; [onProblem] says why it couldn't.
+ * Does nothing on a TV.
  */
-fun scanPairingCode(context: Context, onLink: (String) -> Unit, onProblem: (String) -> Unit) {
-    if (context.isTv) return
-    val options = GmsBarcodeScannerOptions.Builder()
-        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-        .enableAutoZoom()
-        .build()
-    val unavailable = { onProblem("Scanning isn't available on this phone. Paste the link instead.") }
-    runCatching {
-        val scanner = GmsBarcodeScanning.getClient(context, options)
-        val start = {
-            scanner.startScan()
-                .addOnSuccessListener { code ->
-                    val text = code.rawValue.orEmpty()
-                    if (PairingPayload.isLink(text)) onLink(text) else onProblem("That isn't a Trackside pairing code.")
-                }
-                .addOnFailureListener { unavailable() }
-        }
-        // Google Play downloads the scanner on first use; until it has, scanning fails at once.
-        val modules = ModuleInstall.getClient(context)
-        modules.areModulesAvailable(scanner)
-            .addOnSuccessListener { answer ->
-                if (answer.areModulesAvailable()) start()
-                else modules.installModules(ModuleInstallRequest.newBuilder().addApi(scanner).build())
-                    .addOnSuccessListener { start() }
-                    .addOnFailureListener { unavailable() }
-            }
-            .addOnFailureListener { unavailable() }
-    }.onFailure { unavailable() }
-}
-
-/** Remembers a scanner to start from a button. */
 @Composable
 fun rememberPairingScanner(onLink: (String) -> Unit, onProblem: (String) -> Unit): () -> Unit {
     val context = LocalContext.current
     val link by rememberUpdatedState(onLink)
     val problem by rememberUpdatedState(onProblem)
-    return remember(context) { { scanPairingCode(context, { link(it) }, { problem(it) }) } }
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    var cameraOff by remember { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val activity = context.findActivity()
+        when {
+            granted -> scanning = true
+            // After "Don't allow" twice the system answers no without asking, so the settings page is the way.
+            activity != null && !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA) -> cameraOff = true
+            else -> problem("Scanning needs the camera. Paste the link instead.")
+        }
+    }
+
+    if (scanning) {
+        PairingScannerDialog(
+            onLink = { scanning = false; link(it) },
+            onClose = { scanning = false },
+            onUnavailable = { scanning = false; problem("Can't open the camera. Paste the link instead.") },
+        )
+    }
+    if (cameraOff) {
+        AlertDialog(
+            onDismissRequest = { cameraOff = false },
+            title = { Text("Camera Access Is Off") },
+            text = { Text("Allow Tracks to use the camera in Settings to scan pairing codes.") },
+            confirmButton = { TextButton(onClick = { cameraOff = false; openAppSettings(context) }) { Text("Open Settings") } },
+            dismissButton = { TextButton(onClick = { cameraOff = false }) { Text("Cancel") } },
+        )
+    }
+
+    return remember(context) {
+        {
+            when {
+                context.isTv -> Unit
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> scanning = true
+                else -> permission.launch(Manifest.permission.CAMERA)
+            }
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 /**
