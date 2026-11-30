@@ -63,4 +63,16 @@ class ServiceBrandTest {
         assertEquals("Sign in to Spotify again on your server. It plays from here once it's back.", ServiceStanding.SignedOut.help("Spotify"))
         assertNull(ServiceStanding.Ready.help("Spotify"))
     }
+
+    @Test fun aServiceNotSharedWithTheServerSaysSo() {
+        val hidden = service("b1", "spotify", "Spotify", state = "not_shared")
+        val places = StreamingState(listOf(server("s1", hidden))).servicePlaces()
+        assertEquals(listOf(ServiceStanding.NotShared), places.map { it.standing })
+        assertEquals(emptyList<String>(), StreamingState(listOf(server("s1", hidden))).streamers().map { it.serviceId })
+        assertEquals("Not Shared", ServiceStanding.NotShared.word)
+        assertEquals("Share Spotify with Trackside's user in Music Assistant. It plays from here once it's shared.", ServiceStanding.NotShared.help("Spotify"))
+        // A state this app doesn't know yet doesn't play, and isn't mistaken for signed out.
+        val newer = service("b2", "spotify", "Spotify", state = "something_new")
+        assertEquals(listOf(ServiceStanding.Unavailable), StreamingState(listOf(server("s1", newer))).servicePlaces().map { it.standing })
+    }
 }

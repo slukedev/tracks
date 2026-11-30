@@ -35,6 +35,15 @@ class CatalogWireTest {
         assertEquals("ok", TracksideJson.decodeFromString(CatalogEvents.Services.serializer(), fixture("catalog-services-event.json")).state)
     }
 
+    @Test fun aServiceNotSharedWithTheServersUser() {
+        val list = TracksideJson.decodeFromString(TracksideCatalogServices.serializer(), fixture("catalog-services-not-shared.json"))
+        val spotify = list.services.single()
+        assertEquals("not_shared", spotify.account.state)
+        assertFalse(spotify.isSignedIn)
+        assertFalse(spotify.searches)
+        assertTrue(spotify.capabilities.isEmpty())
+    }
+
     @Test fun aSearchOnTheServices() {
         val search = TracksideJson.decodeFromString(TracksideCatalogSearch.serializer(), fixture("catalog-search.json"))
         assertFalse(search.complete)
