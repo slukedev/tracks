@@ -20,10 +20,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.luke.tracks.data.AppSettings
 import com.luke.tracks.data.ColorChoice
 import com.luke.tracks.data.ThemeChoice
 import com.luke.tracks.system.LocalFormFactor
+import com.luke.tracks.system.applyThemeChoice
 import com.luke.tracks.ui.navigation.AppNavigation
 import com.luke.tracks.ui.navigation.AppShell
 import com.luke.tracks.ui.navigation.Navigator
@@ -33,6 +35,9 @@ import com.luke.tracks.ui.tv.navigation.TvEntry
 import com.luke.tracks.ui.tv.navigation.TvNavigator
 import com.luke.tracks.ui.tv.theme.TvMotion
 import com.luke.tracks.ui.tv.theme.reducedMotion
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     internal val navigator = Navigator()
@@ -57,6 +62,9 @@ class MainActivity : ComponentActivity() {
         fitWindow(tvLayout)
         // Recreated (rotation, theme): the intent was handled the first time.
         if (savedInstanceState == null) handle(intent)
+        lifecycleScope.launch {
+            graph.settings.settings.map { it.theme }.distinctUntilChanged().collect { applyThemeChoice(it) }
+        }
         setContent {
             val tv by graph.tvMode.layout.collectAsStateWithLifecycle()
             LaunchedEffect(tv) { fitWindow(tv) }
