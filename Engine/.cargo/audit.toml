@@ -1,0 +1,5 @@
+# basic-toml only reaches the build through uniffi 0.33 -> askama 0.16, the latest of both,
+# where it reads askama's template config inside a proc macro. Nothing in the shipped engine
+# links it. Drop this once uniffi moves off it.
+[advisories]
+ignore = ["RUSTSEC-2026-0374"]

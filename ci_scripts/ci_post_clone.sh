@@ -8,11 +8,16 @@ set -e
 cd "${CI_PRIMARY_REPOSITORY_PATH:-$(dirname "$0")/..}"
 
 # The project is gitignored and generated from project.yml, so it has to exist before
-# Xcode Cloud looks for the workflow's scheme.
-export HOMEBREW_NO_AUTO_UPDATE=1
-export HOMEBREW_NO_INSTALL_CLEANUP=1
-brew install xcodegen
-xcodegen generate
+# Xcode Cloud looks for the workflow's scheme. XcodeGen is pinned to the release the project
+# is generated with locally, and checked against its hash; bump both together.
+XCODEGEN_VERSION=2.49.0
+XCODEGEN_SHA256=ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
+xcodegen_dir=$(mktemp -d)
+curl --proto '=https' --tlsv1.2 -fsSL -o "$xcodegen_dir/xcodegen.zip" \
+  "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+echo "$XCODEGEN_SHA256  $xcodegen_dir/xcodegen.zip" | shasum -a 256 -c -
+unzip -q "$xcodegen_dir/xcodegen.zip" -d "$xcodegen_dir"
+"$xcodegen_dir/xcodegen/bin/xcodegen" generate
 
 # The Rust engine the apps link. Xcode Cloud images have no Rust, so install a minimal one.
 if ! command -v cargo >/dev/null; then
