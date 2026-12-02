@@ -8,6 +8,7 @@ import TracksCore
 /// Edit on iPhone.
 struct PlayFromSection: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(PlayFromOrder.storageKey) private var stored = ""
 
     var body: some View {
@@ -17,7 +18,7 @@ struct PlayFromSection: View {
                 ForEach(places, id: \.self) { place in
                     Label {
                         Text(verbatim: name(of: place))
-                            .lineLimit(1)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     } icon: {
                         icon(for: place)
                     }

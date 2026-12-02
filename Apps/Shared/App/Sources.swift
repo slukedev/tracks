@@ -253,6 +253,7 @@ struct SourceGlyphRow: View {
 /// its status word, tinted only when it asks for something.
 struct SourceRowLabel: View {
     let entry: SourceEntry
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         LabeledContent {
@@ -261,7 +262,8 @@ struct SourceRowLabel: View {
         } label: {
             Label {
                 Text(verbatim: entry.name)
-                    .lineLimit(1)
+                    // Whole at the largest sizes, where one line holds a word or two.
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             } icon: {
                 SettingsIconTile(systemImage: entry.symbol, color: entry.tint)
             }

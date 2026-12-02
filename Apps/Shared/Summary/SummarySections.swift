@@ -212,6 +212,7 @@ struct YourWeekCard: View {
                 Text("Busiest around \(Format.hour(cell.hour)) on \(Calendar.current.weekdaySymbols[cell.weekday - 1])s.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             DayTypeFootnotes(summary: summary, keysWeekdayChart: !summary.heatMapIsInformative)
         }
