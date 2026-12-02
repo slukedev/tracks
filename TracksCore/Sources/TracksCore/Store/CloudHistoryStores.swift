@@ -33,7 +33,7 @@ public struct CloudPlaysStore: CloudEntityStore {
     }
 
     public func changedItems() async throws -> [CloudLocalItem]? {
-        try await writer.read { [mark] context in
+        await writer.read { [mark] context in
             guard let changed = mark.changes(in: context) else { return nil }
             let links = CloudSessionLinks()
             return TracksStore.existingCaptures(Array(changed), in: context).values.compactMap {

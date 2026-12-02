@@ -154,6 +154,9 @@ public final class SpeakersStore {
     @ObservationIgnored private var controlAllowed: [String: Bool] = [:]
     @ObservationIgnored private var skews: [String: TimeInterval] = [:]
     @ObservationIgnored private var refreshes: [String: Task<Void, Never>] = [:]
+    /// A read asked for while one was in flight, and whether it reads the whole list: run as
+    /// soon as that one ends, since its answer may be from before what prompted it.
+    @ObservationIgnored private var queuedRefreshes: [String: Bool] = [:]
     @ObservationIgnored private var deadlineTask: Task<Void, Never>?
     @ObservationIgnored private var problemTask: Task<Void, Never>?
     @ObservationIgnored private var coalescing: [SendKey: Task<Void, Never>] = [:]
@@ -195,6 +198,7 @@ public final class SpeakersStore {
         skews[serverID] = nil
         serverNames[serverID] = nil
         refreshes.removeValue(forKey: serverID)?.cancel()
+        queuedRefreshes[serverID] = nil
         for key in coalescing.keys where key.address.serverID == serverID {
             coalescing.removeValue(forKey: key)?.cancel()
             latestChange[key] = nil
@@ -217,11 +221,16 @@ public final class SpeakersStore {
 
     public func canControl(_ serverID: String) -> Bool { controlAllowed[serverID] == true }
 
-    /// Reads a server's speakers again. One read at a time for each server.
+    /// Reads a server's speakers again. One read at a time for each server; one asked for
+    /// meanwhile follows it.
     /// - Parameter isFresh: read the whole list, whatever was read before, as after the
     ///   server started again.
     public func refresh(_ serverID: String, isFresh: Bool = false) {
-        guard let service = services[serverID], refreshes[serverID] == nil else { return }
+        guard let service = services[serverID] else { return }
+        guard refreshes[serverID] == nil else {
+            queuedRefreshes[serverID] = isFresh || queuedRefreshes[serverID] == true
+            return
+        }
         let etag = isFresh ? nil : boards[serverID]?.etag
         refreshes[serverID] = Task { [weak self] in
             let asked = self?.now() ?? .now
@@ -246,6 +255,9 @@ public final class SpeakersStore {
                 if failure is URLError { boards[serverID]?.isServerReachable = false }
             }
             scheduleDeadline()
+            if let queuedFresh = queuedRefreshes.removeValue(forKey: serverID) {
+                refresh(serverID, isFresh: queuedFresh)
+            }
         }
     }
 

@@ -203,7 +203,7 @@ struct SearchLead<SongsTitle: View, Songs: View>: View {
         }
         #if os(macOS)
         // A yes or no, never a size, so the choice can't feed back into the width it reads.
-        .onGeometryChange(for: Bool.self) { $0.size.width >= Self.cardWidth + Self.gap + Self.songsWidth } action: { isWide = $0 }
+        .onGeometryChange(for: Bool.self) { [wide = Self.cardWidth + Self.gap + Self.songsWidth] in $0.size.width >= wide } action: { isWide = $0 }
         #endif
         .padding(.horizontal, Design.Margin.page)
     }

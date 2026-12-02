@@ -23,7 +23,10 @@ struct TracksideShelvesTests {
         #expect(T.query(url)["tz"] == TimeZone.current.identifier)
 
         let picked = try T.decode(TracksideSuggestedSongs.self, body)
-        #expect(picked.external == [TracksideSuggestion(title: "Irreplaceable", artist: "Beyoncé")])
+        #expect(picked.external == [
+            TracksideSuggestion(title: "Irreplaceable", artist: "Beyoncé"),
+            TracksideSuggestion(title: "Run the World (Girls)", artist: "Beyoncé"),
+        ])
     }
 
     @Test("a server from before picks answers nil, so the walk from similar songs stands in; other failures say so")

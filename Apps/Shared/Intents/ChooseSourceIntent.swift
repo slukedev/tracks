@@ -27,6 +27,7 @@ struct SourceEntity: AppEntity {
         self.symbol = symbol
     }
 
+    @MainActor
     init(_ entry: SourceEntry) {
         self.init(id: SourceSelection.only(entry.id).rawValue, name: entry.name, symbol: entry.symbol)
     }

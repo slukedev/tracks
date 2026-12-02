@@ -264,7 +264,7 @@ nonisolated final class AppleMusicListener: @unchecked Sendable {
     /// buffer, and its stream's latency.
     static func outputLatency() -> Double {
         guard let device = try? AudioHardwareSystem.shared.defaultOutputDevice else { return 0 }
-        func value<T>(_ selector: AudioObjectPropertySelector, of object: AudioObjectID, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeOutput, _ empty: T) -> T {
+        func value<T: BitwiseCopyable>(_ selector: AudioObjectPropertySelector, of object: AudioObjectID, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeOutput, _ empty: T) -> T {
             var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
             var found = empty
             var size = UInt32(MemoryLayout<T>.size)

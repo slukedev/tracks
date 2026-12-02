@@ -31,6 +31,11 @@ public struct SearchableService: Identifiable, Sendable, Hashable {
     public let service: TracksideCatalogService
 
     public var id: String { address.id }
+
+    public init(address: CatalogServiceAddress, service: TracksideCatalogService) {
+        self.address = address
+        self.service = service
+    }
 }
 
 /// Why the services' results aren't there, in words to show calmly in their place.

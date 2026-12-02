@@ -18,6 +18,9 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     CLANG_ENABLE_MODULES: YES
+    # The Rust engine ships only arm64 slices, simulator included, so a build for any
+    # simulator (as CI's generic one) would otherwise link an x86_64 slice and fail.
+    "ARCHS[sdk=iphonesimulator*]": arm64
 
 configFiles:
   Debug: Config/Tracks.xcconfig
