@@ -27,15 +27,15 @@ private final class StreamStub: TracksideStreamTransport {
 
 @Suite("Server-sent events")
 struct TracksideEventsTests {
-    private func parse(_ chunks: [String], lastEventID: String? = nil) -> (events: [ServerSentEvent], parser: ServerSentEventParser) {
+    private func parse(_ chunks: [String], lastEventID: String? = nil) throws -> (events: [ServerSentEvent], parser: ServerSentEventParser) {
         var parser = ServerSentEventParser(lastEventID: lastEventID)
-        let events = chunks.flatMap { parser.push(Array($0.utf8)) }
+        let events = try chunks.flatMap { try parser.push(Array($0.utf8)) }
         return (events, parser)
     }
 
     @Test("comments are skipped, data lines join, and a blank line ends each event")
-    func basics() {
-        let (events, parser) = parse([
+    func basics() throws {
+        let (events, parser) = try parse([
             ": keep-alive\n\n",
             "id: 918301\nevent: changed\ndata: {\"seq\": 918301}\n\n",
             "event: hello\ndata: {\"server_id\": \"x\",\ndata:  \"seq\": 1}\n\n",
@@ -48,10 +48,10 @@ struct TracksideEventsTests {
     }
 
     @Test("lines end with CR, LF or both, and events arrive in pieces of any size")
-    func lineEndings() {
+    func lineEndings() throws {
         let body = "\u{FEFF}id: 1\r\ndata: a\r\n\r\nid: 2\rdata: b\r\rdata:c\nevent:resync\n\n"
-        let whole = parse([body]).events
-        let byteAtATime = parse(body.unicodeScalars.map(String.init)).events
+        let whole = try parse([body]).events
+        let byteAtATime = try parse(body.unicodeScalars.map(String.init)).events
         #expect(whole.map(\.data) == ["a", "b", "c"])
         #expect(whole.map(\.id) == ["1", "2", "2"])
         #expect(whole.last?.event == "resync")
@@ -59,8 +59,8 @@ struct TracksideEventsTests {
     }
 
     @Test("an event with no data isn't one, a bare field name counts as empty, and retry is read")
-    func edges() {
-        let (events, parser) = parse(["event: changed\n\n", "data\n\n", "retry: 2500\nretry: soon\n"])
+    func edges() throws {
+        let (events, parser) = try parse(["event: changed\n\n", "data\n\n", "retry: 2500\nretry: soon\n"])
         #expect(events == [ServerSentEvent(id: nil, event: "message", data: "")])
         #expect(parser.retry == .milliseconds(2_500))
     }
@@ -122,5 +122,41 @@ struct TracksideEventsTests {
         #expect(stub.requests.count == 3)
         // Two reconnects, each waiting at least the first delay: 100 ms, then 200 ms.
         #expect(ContinuousClock.now - started >= .milliseconds(300))
+    }
+
+    @Test("a line or an event past its cap ends the read instead of growing without end")
+    func caps() throws {
+        let longest = String(repeating: "a", count: ServerSentEventParser.maxLineBytes - "data: ".utf8.count)
+        #expect(try parse(["data: \(longest)\n\n"]).events.first?.data.utf8.count == longest.utf8.count)
+        #expect(throws: URLError(.dataLengthExceedsMaximum)) {
+            try parse(["data: \(longest)a", "\n\n"])
+        }
+        // No newline at all: the line still stops at the cap.
+        #expect(throws: URLError(.dataLengthExceedsMaximum)) {
+            try parse(Array(repeating: String(repeating: "b", count: 4_096), count: 17))
+        }
+
+        let line = String(repeating: "c", count: 60_000)
+        let lines = ServerSentEventParser.maxEventBytes / (line.utf8.count + 1)
+        let fits = String(repeating: "data: \(line)\n", count: lines) + "\n"
+        #expect(try parse([fits]).events.count == 1)
+        #expect(throws: URLError(.dataLengthExceedsMaximum)) {
+            try parse([String(repeating: "data: \(line)\n", count: lines + 1)])
+        }
+    }
+
+    @Test("an oversized event drops the connection, and the stream comes back after the longest delay")
+    func oversizedEventReconnects() async throws {
+        let stub = StreamStub([
+            (200, ["id: 7\nevent: changed\ndata: {\"seq\": 7}\n\n", "data: " + String(repeating: "x", count: ServerSentEventParser.maxLineBytes) + "\n\n"]),
+            (200, ["event: session\ndata: {\"reason\": \"revoked\"}\n\n"]),
+        ])
+        let events = TracksideEventStream(client: TracksideTesting.client(StubTracksideTransport(body: "{}")), transport: stub, firstDelay: .zero, longestDelay: .milliseconds(200))
+        let started = ContinuousClock.now
+        await #expect(throws: TracksideError.unauthenticated) {
+            for try await _ in events.messages() {}
+        }
+        #expect(stub.requests.map { $0.value(forHTTPHeaderField: "Last-Event-ID") } == [nil, "7"])
+        #expect(ContinuousClock.now - started >= .milliseconds(200))
     }
 }
