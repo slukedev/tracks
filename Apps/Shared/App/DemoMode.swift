@@ -17,7 +17,11 @@ enum DemoMode {
     static func makeStore() throws -> TracksStore {
         let store = try TracksStore(inMemory: true, sync: false)
         if !isEmptyRequested {
-            try store.seedDemoData(DemoLibrary.plays(endingAt: .now, days: days))
+            var plays = DemoLibrary.plays(endingAt: .now, days: days)
+            if let limit = playLimit {
+                plays = Array(plays.sorted { $0.capturedAt > $1.capturedAt }.prefix(limit))
+            }
+            try store.seedDemoData(plays)
         }
         return store
     }
@@ -30,6 +34,16 @@ enum DemoMode {
         #else
         false
         #endif
+    }
+
+    /// `-TracksDemoPlays 1` alongside `-TracksDemoData YES`, in a Debug build: only the newest
+    /// plays, to see the screens with almost nothing in them.
+    private static var playLimit: Int? {
+        #if DEBUG
+        let requested = UserDefaults.standard.integer(forKey: "TracksDemoPlays")
+        if requested > 0 { return requested }
+        #endif
+        return nil
     }
 
     /// `-TracksDemoDays 1800` alongside `-TracksDemoData YES`, in a Debug build: years of sample

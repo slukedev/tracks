@@ -49,6 +49,7 @@ struct SummaryScreen: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollEdgeEffectStyle(.soft, for: .top)
+            .launchScroll()
             // Only Now Playing arriving or leaving moves the page, never the song inside it
             // changing, so a new play doesn't set the whole page moving.
             .animation(LiveUpdate.animation(reduceMotion: reduceMotion), value: model.capture?.nowPlaying != nil)
