@@ -38,6 +38,9 @@ public actor ServerEndpoints {
     private var racing: Task<TracksideServerURL?, Never>?
     /// When a race last started for a media address, so a page of covers starts one at most.
     private var lastMediaRace: Duration?
+    /// When a race last found no address that proves itself, so media waits on another only
+    /// every so often.
+    private var lastFailedRace: Duration?
 
     private struct Current {
         var url: URL
@@ -99,19 +102,41 @@ public actor ServerEndpoints {
 
     /// The address in use when the media token may go to it: always over https, and over
     /// plain HTTP only within ``plainHTTPProofLifetime`` of its last proof on this network. A
-    /// stranger's network answering at a home address never sees the token. A stale plain
-    /// HTTP address starts a race, so the next request has one again.
+    /// stranger's network answering at a home address never sees the token. A plain HTTP
+    /// address near the end of its proof, or past it, is proven again in the background;
+    /// ``provenMediaBaseURL()`` waits for that instead.
     public nonisolated func mediaBaseURL() -> URL? {
         let (url, provenAt) = current.withLock { ($0.url, $0.provenAt) }
         if url.scheme?.lowercased() == "https" { return url }
-        if let provenAt, elapsed() - provenAt < plainHTTPProofLifetime { return url }
-        Task { await self.raceForMedia() }
-        return nil
+        guard let provenAt, elapsed() - provenAt < plainHTTPProofLifetime else {
+            Task { await self.reproveForMedia() }
+            return nil
+        }
+        if elapsed() - provenAt >= plainHTTPProofLifetime * 4 / 5 {
+            Task { await self.reproveForMedia() }
+        }
+        return url
     }
 
-    private func raceForMedia() async {
+    /// ``mediaBaseURL()``, after proving the address again when its proof has run out. Waits
+    /// at most one race, and not at all within 30 seconds of a race that found nothing.
+    public func provenMediaBaseURL() async -> URL? {
+        if let url = freshMediaBaseURL() { return url }
+        if let lastFailedRace, elapsed() - lastFailedRace < .seconds(30) { return nil }
+        await race()
+        return freshMediaBaseURL()
+    }
+
+    private nonisolated func freshMediaBaseURL() -> URL? {
+        let (url, provenAt) = current.withLock { ($0.url, $0.provenAt) }
+        if url.scheme?.lowercased() == "https" { return url }
+        guard let provenAt, elapsed() - provenAt < plainHTTPProofLifetime else { return nil }
+        return url
+    }
+
+    private func reproveForMedia() async {
+        guard racing == nil else { return }
         let now = elapsed()
-        if let provenAt, isFresh(provenAt) { return }
         if let lastMediaRace, now - lastMediaRace < .seconds(30) { return }
         lastMediaRace = now
         await race()
@@ -169,12 +194,12 @@ public actor ServerEndpoints {
     }
 
     /// Asks every address and switches to the best one that proves it is the server. A race
-    /// already running is joined rather than started again.
+    /// already running is joined rather than started again. The address in use keeps its
+    /// proof while the race runs; whatever invalidated it cleared it first.
     /// - Returns: the address chosen, or nil when none proved it, which leaves nothing proven.
     @discardableResult
     public func race() async -> TracksideServerURL? {
         if let racing { return await racing.value }
-        provenAt = nil
         let usable = requiresHTTPS ? candidates.filter { $0.url.scheme?.lowercased() == "https" } : candidates
         // The result is kept before the task ends, so a caller that joined it sees it too.
         let task = Task { [serverUUID, proofKey, localGrace, timeout, sleep, probe] in
@@ -189,9 +214,13 @@ public actor ServerEndpoints {
     private func finishRace(_ chosen: TracksideServerURL?) {
         racing = nil
         failures = 0
+        let now = elapsed()
         if let chosen {
-            let now = elapsed()
             current.withLock { $0 = Current(url: chosen.url, provenAt: now) }
+            lastFailedRace = nil
+        } else {
+            provenAt = nil
+            lastFailedRace = now
         }
     }
 

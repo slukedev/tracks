@@ -63,7 +63,7 @@ struct TracksideReadLimitsTests {
         }
     }
 
-    @Test("a download that a redirect took to another server isn't kept; one that stayed is", arguments: [
+    @Test("a download with the media token that a redirect took to another server isn't kept; one that stayed is", arguments: [
         ("http://redirect.test/api/v1/songs/s1/download", true),
         ("https://redirect.test/api/v1/songs/s1/download", false),
         ("http://redirect.test:8080/api/v1/songs/s1/download", false),
@@ -71,14 +71,23 @@ struct TracksideReadLimitsTests {
     ])
     func redirects(target: String, kept: Bool) async throws {
         let to = try #require(target.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
-        let task = try await Self.finished(URL(string: "http://redirect.test/api/v1/songs/s1/download?to=\(to)")!)
+        let task = try await Self.finished(URL(string: "http://redirect.test/api/v1/songs/s1/download?mt=eyJ1Ijoi&to=\(to)")!)
         #expect(task.currentRequest?.url?.absoluteString == target)
-        #expect(ServerSessions.stayedOnServer(task) == kept)
+        #expect(ServerSessions.mayKeep(task) == kept)
+        #expect(ServerSessions.mayFollow(from: task.originalRequest?.url, to: URL(string: target)) == kept)
+    }
+
+    @Test("a download without the media token may come from separate storage, as a Subsonic server's can")
+    func subsonicStorage() async throws {
+        let to = try #require("https://storage.example.com/blob/s1.flac".addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        let task = try await Self.finished(URL(string: "http://redirect.test/rest/download?id=s1&t=abc&s=salt&to=\(to)")!)
+        #expect(task.currentRequest?.url?.host() == "storage.example.com")
+        #expect(ServerSessions.mayKeep(task))
     }
 
     @Test("a download that wasn't redirected is kept")
     func noRedirect() async throws {
-        #expect(ServerSessions.stayedOnServer(try await Self.finished(URL(string: "http://192.168.1.20:4747/api/v1/songs/s1/download")!)))
+        #expect(ServerSessions.mayKeep(try await Self.finished(URL(string: "http://192.168.1.20:4747/api/v1/songs/s1/download?mt=eyJ1Ijoi")!)))
     }
 
     /// The task once the session has followed every redirect, as a background session does.

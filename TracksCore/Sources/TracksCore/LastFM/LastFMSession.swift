@@ -19,8 +19,6 @@ public enum LastFMSessionStore {
     // Renaming either signs every existing user out of Last.fm.
     static let service = "com.luke.tracks.lastfm"
     static let usernameKey = "TracksLastFMUsername"
-    /// Set once the key is kept for this device only, so it's moved across just once.
-    static let thisDeviceOnlyKey = "TracksLastFMKeyThisDeviceOnly"
 
     /// Where the username lives, so settings can show who's connected without the Keychain.
     static var defaults: UserDefaults {
@@ -74,7 +72,6 @@ public enum LastFMSessionStore {
             }
             let previous = defaults.string(forKey: usernameKey)
             defaults.set(session.username, forKey: usernameKey)
-            defaults.set(true, forKey: thisDeviceOnlyKey)
             if let previous, previous != session.username { deleteKey(for: previous) }
             return true
         }
@@ -84,7 +81,6 @@ public enum LastFMSessionStore {
                 deleteKey(for: username)
             }
             defaults.removeObject(forKey: usernameKey)
-            defaults.removeObject(forKey: thisDeviceOnlyKey)
         }
 
         /// The data protection keychain, which on the Mac isn't tied to the code signature
@@ -107,7 +103,7 @@ public enum LastFMSessionStore {
 
         func readKey(for username: String) -> String? {
             if let key = key(in: keychain.read(Self.item(for: username))) {
-                keepForThisDeviceOnly(key, for: username)
+                keepForThisDeviceOnly(username)
                 return key
             }
             #if os(macOS)
@@ -116,7 +112,6 @@ public enum LastFMSessionStore {
             guard let key = key(in: keychain.read(Self.legacyItem(for: username))) else { return nil }
             if keychain.write(Data(key.utf8), to: Self.item(for: username), accessibility: .afterFirstUnlockThisDeviceOnly) == errSecSuccess {
                 keychain.delete(Self.legacyItem(for: username))
-                defaults.set(true, forKey: thisDeviceOnlyKey)
             }
             return key
             #else
@@ -124,14 +119,14 @@ public enum LastFMSessionStore {
             #endif
         }
 
-        /// A key saved by an earlier build could be restored onto another device from a
-        /// backup. It's written again in place, which changes only its accessibility, so there's
-        /// never a moment without it; a refused write is tried again on the next read.
-        private func keepForThisDeviceOnly(_ key: String, for username: String) {
-            guard !defaults.bool(forKey: thisDeviceOnlyKey) else { return }
-            if keychain.write(Data(key.utf8), to: Self.item(for: username), accessibility: .afterFirstUnlockThisDeviceOnly) == errSecSuccess {
-                defaults.set(true, forKey: thisDeviceOnlyKey)
-            }
+        /// A key saved by an earlier build, or by one after a downgrade, could be restored onto
+        /// another device from a backup. Only its accessibility changes, in place, so there's
+        /// never a moment without it, and one signed out of meanwhile isn't brought back. A
+        /// refused change is tried again on the next read.
+        private func keepForThisDeviceOnly(_ username: String) {
+            let item = Self.item(for: username)
+            guard keychain.accessibility(of: item) == .afterFirstUnlock else { return }
+            _ = keychain.changeAccessibility(of: item, to: .afterFirstUnlockThisDeviceOnly)
         }
 
         private func key(in read: KeychainRead) -> String? {

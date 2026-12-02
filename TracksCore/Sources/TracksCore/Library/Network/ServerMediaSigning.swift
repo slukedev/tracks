@@ -30,4 +30,14 @@ public final class ServerMediaSigning: Sendable {
         }
         return url
     }
+
+    /// ``authorize(_:)`` for a fetch about to start, waiting on what the signing needs: a
+    /// Trackside address over plain HTTP whose proof ran out is proven again first.
+    public func authorizeForFetch(_ url: URL) async -> URL {
+        let all = clients.withLock { Array($0.values) }
+        for client in all {
+            if let signed = await client.authorizeForFetch(url) { return signed }
+        }
+        return url
+    }
 }

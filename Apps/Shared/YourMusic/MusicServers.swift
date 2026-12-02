@@ -87,6 +87,7 @@ final class MusicServers {
 
     @ObservationIgnored private var subsonic: [String: SubsonicClient] = [:]
     @ObservationIgnored private var trackside: [String: TracksideConnection] = [:]
+    @ObservationIgnored private var tokenRenewals: [String: Task<Void, Never>] = [:]
     /// Searches that make a server look songs up elsewhere go through here, a few at a time:
     /// asked for dozens at once, its own lookups are refused and everything slows.
     @ObservationIgnored let lookups = AsyncLimiter(limit: 3)
@@ -677,7 +678,17 @@ final class MusicServers {
         store(server)
     }
 
+    /// One renewal at a time per server: callers that arrive while one runs wait for it.
     private func renewMediaTokenIfDue(_ serverID: String, _ connection: TracksideConnection) async {
+        if let running = tokenRenewals[serverID] { return await running.value }
+        guard connection.client.mediaToken?.needsRenewal() ?? true else { return }
+        let renewal = Task { await renewMediaToken(serverID, connection) }
+        tokenRenewals[serverID] = renewal
+        await renewal.value
+        tokenRenewals[serverID] = nil
+    }
+
+    private func renewMediaToken(_ serverID: String, _ connection: TracksideConnection) async {
         guard connection.client.mediaToken?.needsRenewal() ?? true,
               let token = try? await connection.client.renewMediaToken(),
               let server = server(serverID)
@@ -1253,8 +1264,10 @@ final class MusicServers {
         if let client = subsonic[serverID] {
             return URLRequest(url: maxBitRate.map { client.streamURL(songID: songID, maxBitRate: $0) } ?? client.downloadURL(songID: songID))
         }
-        if let client = trackside[serverID]?.client {
-            return try? await client.downloadRequest(songID: songID, profile: TracksideClient.profile(forBitRate: maxBitRate))
+        if let connection = trackside[serverID] {
+            // Kept and shared, so an album's songs ask with one token rather than one each.
+            await renewMediaTokenIfDue(serverID, connection)
+            return try? await connection.client.downloadRequest(songID: songID, profile: TracksideClient.profile(forBitRate: maxBitRate))
         }
         return nil
     }

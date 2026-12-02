@@ -38,20 +38,16 @@ struct TracksideClientTests {
         #expect(T.query(url) == ["mt": "eyJ1Ijoi", "profile": "aac-256"])
     }
 
-    @Test("a download with no media token, or one about to run out, gets a fresh one rather than the key", arguments: [
+    @Test("a download without a good media token asks nothing, rather than minting one per song or sending the key", arguments: [
         nil,
-        TracksideMediaToken(token: "old", expiresAt: .now.addingTimeInterval(60 * 60)),
+        TracksideMediaToken(token: "old", expiresAt: .now.addingTimeInterval(-60)),
     ])
-    func downloadRenewsToken(token: TracksideMediaToken?) async throws {
-        let stub = StubTracksideTransport { request in
-            #expect(request.url?.path() == "/api/v1/media-token")
-            #expect(request.httpMethod == "POST")
-            return (200, #"{"token": "mt1.fresh", "expires_at": "2026-11-21T09:30:00.000Z"}"#, [:])
+    func downloadNeedsToken(token: TracksideMediaToken?) async {
+        let stub = StubTracksideTransport(body: "{}")
+        await #expect(throws: TracksideError.mediaTokenExpired) {
+            _ = try await T.client(stub, mediaToken: token).downloadRequest(songID: "s7m2")
         }
-        let download = try await T.client(stub, mediaToken: token).downloadRequest(songID: "s7m2")
-        #expect(T.query(try #require(download.url)) == ["mt": "mt1.fresh"])
-        #expect(download.value(forHTTPHeaderField: "Authorization") == nil)
-        #expect(stub.requests.count == 1)
+        #expect(stub.requests.isEmpty)
     }
 
     @Test("a plain HTTP address gets the media token only while it's freshly proven on this network")
