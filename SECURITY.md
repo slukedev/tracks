@@ -16,8 +16,8 @@ Security fixes are made on `main` and included in the next release. Older releas
 
 Tracks has no account server. What there is to attack is the app, its extensions, the App Clip and the Mac watchdog, the data they keep on the device and in iCloud, and two ways devices talk to each other:
 
-- **Your Devices.** Each device listens on the local network with Bonjour (`_tracks._tcp`), and only accepts TLS with a pre-shared key that the person's devices share through iCloud key-value storage. A way for another device to connect, read what's playing, or send commands without that key is in scope.
-- **SharePlay's relay.** Passengers joining by code exchange messages through a Supabase Realtime channel, sealed with AES-GCM under a key derived from the code. A way to read or forge those messages without the code is in scope. The relay's host and publishable key ship inside the app and can be extracted, so the project relies on Supabase's own limits, not on keeping them secret.
+- **Your Devices.** Each device listens on the local network with Bonjour (`_tracks._tcp`), and only accepts TLS with a pre-shared key that the person's devices share through iCloud key-value storage. A way for another device to connect, read what's playing, or send commands without that key is in scope. The connection uses a TLS pre-shared-key cipher suite (`TLS_PSK_WITH_AES_128_GCM_SHA256`) with no ephemeral key exchange, so it has no forward secrecy: someone who records the traffic and later gets the key can read it. That is a known limitation, not a vulnerability by itself.
+- **SharePlay's relay.** Passengers joining by code exchange messages through a Supabase Realtime channel, sealed with AES-GCM under a key derived from the code. A way to read or forge those messages without the code is in scope, and so is a scanned code or link that moves an iPhone out of a SharePlay it hosts or is in without asking first. The relay's host and publishable key ship inside the app and can be extracted, so the project relies on Supabase's own limits, not on keeping them secret.
 
 The self-hosted Trackside server has its own section below.
 
@@ -28,6 +28,15 @@ The Last.fm API key and shared secret identify the application. They're read fro
 Listening history is stored with SwiftData in an App Group container that only the Tracks widgets share, and mirrored to the user's private CloudKit database. Report anything that lets another app or another iCloud user read it, or that sends it anywhere except the user's iCloud and, if connected, Last.fm.
 
 Passwords and API keys for the person's own music servers and the Lidarr API key are stored in the Keychain. Any way of getting at them, or of sending them anywhere but the server they belong to, is in scope. So is a Subsonic token or Trackside media token reaching a log, an image cache, Now Playing or any other address handed to the system: cover addresses carry no credentials and are signed only as they're fetched, logs redact every address, and redirects are followed only to the same server. Credentials only cross plain HTTP to nearby addresses (private, link-local, loopback, 100.64/10, `.local`, `home.arpa` and the like).
+
+For Trackside in particular:
+
+- The media token goes to a plain HTTP address only while that address has proven itself (the `/api/v1/ping` proof) on the current network within the last ten minutes. A network change, or a race in which it fails its proof, stops the token until it proves itself again. Over https it goes to the address in use, which the system's certificate checks or the server's pin hold to the server.
+- Background downloads carry the media token in their address, never the device key. A background session follows redirects without asking the app, so a download whose last request left the server's scheme, host and port is thrown away rather than kept.
+- An absolute address the server hands out (a playback decision's, a relay's) is used only when it is `http` or `https`, and gets the media token only at the server's own address.
+- Tracks reads at most 16 MB of an API answer, and at most 64 KB of an event-stream line and 1 MB of one event. Past that it stops reading, and the event stream reconnects after its longest wait.
+
+A way around any of these is in scope.
 
 On Android the same credentials are sealed with a Keystore key. Each server's certificates are pinned in that server's own client, never in the clients Apple Music, Last.fm and the web use, so a pin reaching another host is in scope. So is a `trackside://pair` link that replaces a server already paired, an API key sent over plain HTTP to anything but the device itself, a Subsonic password token sent over plain HTTP on a network other than the one the server was added on while it has an https address, and another installed app browsing history or queueing songs through the exported media service without being a trusted controller. Release builds without the upload key fail unless the build opts in to the debug key.
 
