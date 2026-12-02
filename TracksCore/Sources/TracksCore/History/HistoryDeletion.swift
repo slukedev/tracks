@@ -36,9 +36,14 @@ public nonisolated struct HistoryDeletion<ID: Hashable & Sendable>: Sendable {
         return true
     }
 
-    /// The plays to delete from the store now, after which nothing is undoable.
+    /// The plays to delete from the store now, after which nothing is undoable. Bumps
+    /// ``generation`` too, so a list redraws whether the store's delete works or not.
     public mutating func commit() -> Set<ID> {
-        defer { pending = [] }
+        guard !pending.isEmpty else { return [] }
+        defer {
+            pending = []
+            generation += 1
+        }
         return pending
     }
 }
