@@ -346,7 +346,7 @@ private struct HistoryList: View {
 
     private func row(_ capture: Capture) -> some View {
         NavigationLink(value: Route.song(SongIdentity.key(title: capture.title, artistName: capture.artistName))) {
-            CaptureRow(capture: capture, showsScrobbleState: isScrobbling)
+            CaptureRow(capture: capture, showsScrobbleState: isScrobbling, showsDate: !sort.isByDay)
         }
         .navigationLinkIndicatorVisibility(.hidden)
         .swipeActions(edge: .leading) {
