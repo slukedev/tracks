@@ -23,6 +23,8 @@ public struct TracksideCatalogService: Codable, Sendable, Hashable, Identifiable
             case ok, error, unavailable, unknown
             /// Signed in once, and has to be again where the services are set up.
             case signedOut = "signed_out"
+            /// Set up where the services are, but hidden from the user this server signs in as.
+            case notShared = "not_shared"
         }
 
         public var state: State

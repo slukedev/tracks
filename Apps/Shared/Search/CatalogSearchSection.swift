@@ -42,13 +42,12 @@ struct CatalogSearchSection: View {
     }
 
     var body: some View {
-        let streaming = model.streaming
-        if streaming.hasServices, !trimmed.isEmpty {
+        if !inScope.isEmpty, !trimmed.isEmpty {
             VStack(alignment: .leading, spacing: Design.Margin.section) {
                 VStack(alignment: .leading, spacing: Design.Margin.header) {
                     title
-                    if streaming.searchable.count > 1 {
-                        chips(streaming)
+                    if inScope.count > 1 {
+                        chips
                     }
                     songs
                 }
@@ -56,7 +55,7 @@ struct CatalogSearchSection: View {
                 shelves
                 footnote
             }
-            .task(id: SearchKey(query: trimmed, filter: filter)) { await search() }
+            .task(id: SearchKey(query: trimmed, filter: filter, scope: inScope.map(\.id))) { await search() }
             .task(id: FoldKey(query: answer?.query, keys: listedKeys)) { await fold() }
             .onChange(of: query) { showsAllSongs = false }
         }
@@ -89,11 +88,11 @@ struct CatalogSearchSection: View {
     }
 
     /// All, then each service that can be searched now, by the name your server gives it.
-    private func chips(_ streaming: StreamingCatalog) -> some View {
+    private var chips: some View {
         ScrollView(.horizontal) {
             HStack(spacing: Design.Spacing.small) {
                 ServiceChip(title: String(localized: "All"), logoKey: nil, isSelected: filter == nil) { choose(nil) }
-                ForEach(streaming.searchable) { entry in
+                ForEach(inScope) { entry in
                     ServiceChip(title: entry.service.name, logoKey: entry.service.logoKey, isSelected: filter == entry.address) { choose(entry.address) }
                 }
             }
@@ -161,7 +160,7 @@ struct CatalogSearchSection: View {
 
     /// The service's name on a row, where the results mix services.
     private func serviceName(of row: Row) -> String? {
-        guard filter == nil, model.streaming.searchable.count > 1 else { return nil }
+        guard filter == nil, inScope.count > 1 else { return nil }
         return model.streaming.service(CatalogServiceAddress(serverID: row.serverID, serviceID: row.track.serviceID))?.name
     }
 
@@ -215,6 +214,14 @@ struct CatalogSearchSection: View {
 
     // MARK: - Asking
 
+    /// The services the source filter covers: every one with all sources on, a server's own
+    /// with that server chosen, none with Apple Music or this device chosen.
+    private var inScope: [SearchableService] {
+        let scope = ServiceSearchScope(model.effectiveSourceSelection, sources: model.playableSources)
+        let covered = scope.services(from: model.streaming.searchable.map(\.address)) { _ in true }
+        return model.streaming.searchable.filter { covered.contains($0.address) }
+    }
+
     private func search() async {
         let asked = trimmed
         guard asked.count >= 2 else {
@@ -225,7 +232,7 @@ struct CatalogSearchSection: View {
         // Only the asking waits for a pause in typing; the field and the library never do.
         try? await Task.sleep(for: .milliseconds(350))
         guard !Task.isCancelled else { return }
-        let found = await model.streaming.search(asked, only: filter.map { [$0] })
+        let found = await model.streaming.search(asked, only: filter.map { [$0] } ?? Set(inScope.map(\.address)))
         guard !Task.isCancelled, asked == trimmed else { return }
         withAnimation(Design.Motion.row) { answer = found }
     }
@@ -270,6 +277,7 @@ struct CatalogSearchSection: View {
     private struct SearchKey: Equatable {
         let query: String
         let filter: CatalogServiceAddress?
+        let scope: [String]
     }
 
     private struct FoldKey: Equatable {

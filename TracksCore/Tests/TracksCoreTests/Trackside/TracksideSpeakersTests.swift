@@ -156,6 +156,10 @@ struct TracksideSpeakersTests {
             commandID: "j8r94fwwwtm0mgm02w6gx", speakerID: "o0jjvqt740t3wm3jvetx2", outcome: .failed,
             error: .init(code: "command_failed", message: "The speaker did not accept the command.")
         )))
+        #expect(try event("speaker_command", "speaker-command-failed-event.json") == .speakerCommand(TracksideSpeakerCommandOutcome(
+            commandID: "j3w5hd1t7x0gb8pkn2mqz", speakerID: "o4j8fccgajqsqxancbfcz", outcome: .failed,
+            error: .init(code: "command_failed", message: "The music service is playing somewhere else.", reason: "service_busy", serviceID: "bqtyy4kcexcsg6wa0y4w5", holderName: "Living Room")
+        )))
         #expect(try event("speakers", "speakers-event.json") == .speakers(TracksideSpeakersState(state: .unavailable, since: T.date("2026-11-14T09:28:00.000Z"))))
         #expect(TracksideEvent(ServerSentEvent(id: nil, event: "speaker_progress", data: #"{"id": "o1"}"#)) == .other("speaker_progress"))
         #expect(TracksideEvent(ServerSentEvent(id: nil, event: "speaker_party", data: "{}")) == .other("speaker_party"))

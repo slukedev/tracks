@@ -77,7 +77,10 @@ final class PlayerModel {
     @ObservationIgnored private var replacingQueueUntil = Date.distantPast
     @ObservationIgnored private var ticker: Task<Void, Never>?
     /// Counts play requests, so a slow one finishing late can't undo a newer one.
-    @ObservationIgnored private var latestRequest = 0
+    @ObservationIgnored private let turns = PlayTurns()
+    private var latestRequest: Int { turns.latest }
+    /// The engine's own status, under the loading shown while a request gets ready.
+    @ObservationIgnored private var engineStatus: PlayerStatus = .stopped
     /// Play requests still starting. While one is, nothing is added to the queue it's
     /// replacing, since the live mix's picks belong to the queue that was on.
     @ObservationIgnored private var requestsStarting = 0
@@ -207,7 +210,7 @@ final class PlayerModel {
         listen(to: engine)
         // A request still starting on the old player is no longer the latest, and the song
         // that was on isn't being skipped: the source changed under it.
-        latestRequest += 1
+        _ = turns.take()
         lastSample = nil
         replacingQueueUntil = .now.addingTimeInterval(3)
         live = nil
@@ -229,6 +232,13 @@ final class PlayerModel {
 
     // MARK: - Playing
 
+    /// The queue through a server's relay, when Play From puts a music service first and it
+    /// has the song asked for. Nil plays the request as it is.
+    @ObservationIgnored var playFromService: ((PlayRequest, PlayContext) async -> PlayRequest?)?
+
+    /// Takes a new queue to the chosen speaker instead of playing it here: true when it went there.
+    @ObservationIgnored var playOnChosenSpeaker: ((PlayRequest, PlayContext, Bool) async -> Bool)?
+
     /// Replaces the queue and plays.
     ///
     /// Requests can overlap (a lookup can take a while), so each carries a number and only the
@@ -240,6 +250,27 @@ final class PlayerModel {
     /// ``play(_:from:shuffled:)``, returning once the player has started or failed: for Siri
     /// and Shortcuts, which mustn't finish before the music does start.
     func start(_ request: PlayRequest, from context: PlayContext, shuffled: Bool = false) async {
+        // The turn is taken before anything is waited for, so a tap after this one, or Pause,
+        // wins over it however long its lookup takes.
+        let turn = turns.take()
+        var request = request
+        if let playFromService {
+            let looked = await turns.prepare(turn) {
+                intendsToPlay = true
+                update(\.status, to: .loading)
+                return await playFromService(request, context)
+            }
+            guard let looked else { return }
+            if let looked { request = looked }
+        }
+        if let playOnChosenSpeaker {
+            let went = await turns.prepare(turn) { await playOnChosenSpeaker(request, context, shuffled) }
+            guard let went, !went else {
+                if turns.isLatest(turn) { finishPreparing(turn) }
+                return
+            }
+        }
+        finishPreparing(turn)
         takeOverIfSwitched()
         if let mixed = mixing?(request) {
             // Its songs play best from more than one source: one queue across them.
@@ -255,8 +286,7 @@ final class PlayerModel {
         problem = nil
         // A new queue is a new song, not the end of this one.
         if sleepTimer == .endOfSong { sleepTimer = nil }
-        latestRequest += 1
-        let requestID = latestRequest
+        let requestID = turns.take()
         replacingQueueUntil = .distantFuture
         // A pick still being looked up for the live mix on now would land in the new queue,
         // and adding to a queue as it starts cuts its start short.
@@ -297,6 +327,12 @@ final class PlayerModel {
             if engine.current?.id != before { self.context = context }
             report(error)
         }
+    }
+
+    /// The request is ready to play, or won't: the player shows what the engine does again.
+    private func finishPreparing(_ turn: Int) {
+        turns.ready(turn)
+        if turns.preparing == nil { update(\.status, to: engineStatus) }
     }
 
     /// Play Next and Play Later. Starts playing if nothing is queued, and replaces a station,
@@ -404,6 +440,8 @@ final class PlayerModel {
         }
         let play = !isPlaying
         intendsToPlay = play
+        // A request still looking up its songs doesn't start after Pause.
+        if !play, turns.stop() { update(\.status, to: engineStatus) }
         if play {
             Task {
                 do { try await engine.resume() } catch { report(error) }
@@ -1098,7 +1136,13 @@ final class PlayerModel {
         if next?.id != previous?.id || next?.songIdentity != previous?.songIdentity {
             update(\.trackStartedAt, to: nil)
         }
-        update(\.status, to: engine.status)
+        // Paused from elsewhere while a request looks up its songs: it doesn't start after all.
+        if turns.preparing != nil, engineStatus == .playing, engine.status == .paused {
+            turns.stop()
+            intendsToPlay = false
+        }
+        engineStatus = engine.status
+        update(\.status, to: turns.preparing != nil ? .loading : engine.status)
         if next != nil, status == .playing, trackStartedAt == nil {
             trackStartedAt = .now
         }
@@ -1582,7 +1626,7 @@ final class PlayerModel {
               waitingSession == nil, nextEngine == nil, self.context?.isStation != true, requestsStarting == 0
         else { return false }
         problem = nil
-        latestRequest += 1
+        _ = turns.take()
         replacingQueueUntil = .now.addingTimeInterval(3)
         queuePlayed = []
         requestsStarting += 1

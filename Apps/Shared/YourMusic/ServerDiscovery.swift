@@ -3,8 +3,8 @@ import Observation
 import OSLog
 import TracksCore
 
-/// What your servers have to find: songs picked for you, their newest albums, their most
-/// played, albums picked at random, and songs you've never heard for as long as you scroll.
+/// What your servers have to find: songs picked for you, their most played albums, albums
+/// picked at random, and songs you've never heard for as long as you scroll.
 @MainActor
 @Observable
 final class ServerDiscovery {
@@ -18,7 +18,6 @@ final class ServerDiscovery {
     }
 
     struct Shelves {
-        var newest: [Album] = []
         var mostPlayed: [Album] = []
         var random: [Album] = []
         var loadedAt = Date.distantPast
@@ -130,11 +129,9 @@ final class ServerDiscovery {
             #endif
             return
         }
-        async let newest = try? client.albumList(.newest, count: 15)
         async let frequent = try? client.albumList(.frequent, count: 15)
         async let random = try? client.albumList(.random, count: 15)
         var result = Shelves()
-        result.newest = (await newest ?? []).map { album(from: $0, serverID: serverID) }
         result.mostPlayed = (await frequent ?? []).map { album(from: $0, serverID: serverID) }
         result.random = (await random ?? []).map { album(from: $0, serverID: serverID) }
         result.loadedAt = .now
@@ -620,7 +617,6 @@ final class ServerDiscovery {
             list.prefix(12).map { Album(id: $0.id, title: $0.title, artist: $0.artist, artwork: $0.artwork, route: .localAlbum($0.id)) }
         }
         var result = Shelves()
-        result.newest = shelf(albums.sorted { $0.addedAt > $1.addedAt })
         result.mostPlayed = shelf(albums.reversed())
         result.random = shelf(albums.shuffled())
         result.loadedAt = .now

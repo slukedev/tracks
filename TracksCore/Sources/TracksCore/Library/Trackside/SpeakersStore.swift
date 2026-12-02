@@ -47,6 +47,14 @@ public struct SpeakerProblem: Sendable, Equatable, Identifiable {
         /// The server itself couldn't be reached.
         case serverUnreachable
         case busy
+        /// The server's music system won't let it use this speaker.
+        case notAllowed
+        /// The speaker can't take that command right now.
+        case refusedNow
+        case nothingQueued
+        /// A music service plays one stream at a time, and it's playing elsewhere.
+        case serviceBusy(service: String?, holder: String?)
+        case serviceSignedOut(service: String?)
     }
 
     public let id = UUID()
@@ -77,6 +85,31 @@ public struct SpeakerProblem: Sendable, Equatable, Identifiable {
         case .didNotRespond: String(localized: "\(speakerName) didn't respond.")
         case .serverUnreachable: String(localized: "Couldn't reach your server.")
         case .busy: String(localized: "Too many changes at once. Try again in a moment.")
+        case .notAllowed: String(localized: "Music Assistant doesn't let your server use \(speakerName).")
+        case .refusedNow: String(localized: "\(speakerName) can't do that right now.")
+        case .nothingQueued: String(localized: "Nothing is queued on \(speakerName).")
+        case .serviceBusy(let service?, let holder?): String(localized: "\(service) is playing on \(holder).")
+        case .serviceBusy(let service?, nil): String(localized: "\(service) is playing somewhere else.")
+        case .serviceBusy(nil, _): String(localized: "That service is playing somewhere else.")
+        case .serviceSignedOut(let service?): String(localized: "Sign in to \(service) again on your server.")
+        case .serviceSignedOut(nil): String(localized: "Sign in to that service again on your server.")
+        }
+    }
+
+    /// A failed command's reason, where the server gives one this build knows, else its code.
+    static func reason(of failure: SpeakerBoard.Failure, service: (String) -> String?) -> Reason {
+        let problem = failure.problem
+        let name = problem?.serviceID.flatMap(service)
+        switch problem?.reason {
+        case "speaker_not_allowed": return .notAllowed
+        case "invalid_command": return .refusedNow
+        case "queue_empty": return .nothingQueued
+        case "service_busy": return .serviceBusy(service: name, holder: problem?.holderName)
+        case "service_signed_out": return .serviceSignedOut(service: name)
+        case "not_playable": return .notPlayable
+        case "powered_off": return .poweredOff
+        case "speaker_offline": return .offline
+        default: return reason(code: failure.code)
         }
     }
 
@@ -149,6 +182,8 @@ public final class SpeakersStore {
 
     /// Called when a queue sent to a speaker didn't start, so this device can carry on.
     @ObservationIgnored public var onCastFailed: ((SpeakerAddress) -> Void)?
+    /// A music service's name on a server, for what a refusal says.
+    @ObservationIgnored public var serviceName: ((_ serverID: String, _ serviceID: String) -> String?)?
 
     @ObservationIgnored private var services: [String: any SpeakerService] = [:]
     @ObservationIgnored private var controlAllowed: [String: Bool] = [:]
@@ -426,6 +461,21 @@ public final class SpeakersStore {
         }
     }
 
+    /// Adds songs to the end of a speaker's queue, quietly: the songs still to come of a
+    /// queue just sent there.
+    /// - Returns: whether the server took them.
+    @discardableResult
+    public func add(_ items: [TracksideSpeakerPlayRequest.Item], to address: SpeakerAddress) async -> Bool {
+        guard !items.isEmpty, let service = services[address.serverID], speaker(address) != nil else { return false }
+        let request = TracksideSpeakerPlayRequest(items: Array(items.prefix(TracksideSpeakerPlayRequest.itemLimit)), mode: .add)
+        do {
+            _ = try await service.play(on: address.speakerID, request, key: UUID().uuidString)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     /// Moves what this device's relay plays to a speaker, where it's got to, as the server
     /// keeps it: the relay's queue, with its music services' tracks. The row says it's
     /// connecting at once.
@@ -535,7 +585,7 @@ public final class SpeakersStore {
     private func report(_ failure: SpeakerBoard.Failure, on serverID: String, reason: SpeakerProblem.Reason? = nil) {
         let address = SpeakerAddress(serverID: serverID, speakerID: failure.speakerID)
         let name = boards[serverID]?.confirmedSpeaker(failure.speakerID)?.name ?? ""
-        show(SpeakerProblem(address: address, speakerName: name, reason: reason ?? SpeakerProblem.reason(code: failure.code), wasCast: failure.purpose == .cast))
+        show(SpeakerProblem(address: address, speakerName: name, reason: reason ?? SpeakerProblem.reason(of: failure) { [serviceName] in serviceName?(serverID, $0) }, wasCast: failure.purpose == .cast))
         if failure.purpose == .cast { onCastFailed?(address) }
     }
 

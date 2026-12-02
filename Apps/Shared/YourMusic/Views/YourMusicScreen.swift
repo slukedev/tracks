@@ -389,6 +389,8 @@ extension YourMusicScreen {
                 ForEach(servers) { server in
                     ServerForYouSection(server: server, shelf: .picks)
                 }
+                // The music services' own picks, which play through your servers.
+                ServiceRecommendationShelves(recent: shelves.recentlyPlayed)
             }
             ForEach(servers) { server in
                 ServerShelves(server: server)
@@ -441,6 +443,8 @@ struct OwnMusicMergedSection: View {
                 ForEach(servers) { server in
                     ServerForYouSection(server: server, shelf: .picks)
                 }
+                // The music services' own picks, which play through your servers.
+                ServiceRecommendationShelves(recent: shelves.recentlyPlayed)
             }
             ForEach(servers) { server in
                 ServerShelves(server: server)

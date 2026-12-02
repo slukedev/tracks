@@ -14,6 +14,9 @@ nonisolated struct RelayQueue: Sendable {
     var position: TimeInterval = 0
     /// What the queue was started from, for the speaker's "Playing from".
     var context: TracksideSpeaker.Context?
+    /// Songs after these still to be looked up on the server's music services: they join the
+    /// queue's end, in order, once found, so the music needn't wait for them.
+    var pending: [HistorySong] = []
 
     init(serverID: String, entries: [RelayEntry], start: Int = 0, position: TimeInterval = 0, context: TracksideSpeaker.Context? = nil) {
         self.serverID = serverID
@@ -31,6 +34,8 @@ nonisolated struct RelayQueue: Sendable {
         var queue = self
         queue.entries = Array(entries[from..<(from + limit)])
         queue.start = start - from
+        // Songs cut from the end would join after the ones still to come.
+        if from + limit < entries.count { queue.pending = [] }
         return queue
     }
 }

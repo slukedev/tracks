@@ -1,7 +1,7 @@
 import SwiftUI
 import TracksCore
 
-/// One server's shelves on Play: what's new on it, what it plays most, and albums at random.
+/// One server's shelves on Play: what it plays most, and albums at random.
 /// What it picks for you is a section of its own, ``ServerForYouSection``.
 struct ServerShelves: View {
     let server: SubsonicServer
@@ -11,11 +11,6 @@ struct ServerShelves: View {
         let shelves = music.discover.shelves[server.id]
         Group {
             if let shelves {
-                if !shelves.newest.isEmpty {
-                    Shelf(title: String(localized: "New on \(server.name)"), items: shelves.newest) { album in
-                        ServerAlbumTile(album: album)
-                    }
-                }
                 if !shelves.mostPlayed.isEmpty {
                     Shelf(title: String(localized: "Most Played on \(server.name)"), items: shelves.mostPlayed) { album in
                         ServerAlbumTile(album: album)

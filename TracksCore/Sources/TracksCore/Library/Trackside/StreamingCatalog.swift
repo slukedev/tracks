@@ -8,6 +8,14 @@ public protocol CatalogService: Sendable {
     func searchCatalog(_ query: String, types: [TracksideClient.CatalogType], services: [String], limit: Int) async throws -> TracksideCatalogSearch
     func catalogItem(_ ref: String, cursor: String?, limit: Int?) async throws -> TracksideCatalogItem
     func catalogLibrary(service id: String, kind: TracksideCatalogLibraryPage.Kind, cursor: String?, limit: Int) async throws -> TracksideCatalogLibraryPage
+    func catalogRecommendations(services: [String], limit: Int) async throws -> TracksideCatalogRecommendations
+}
+
+extension CatalogService {
+    /// A server without the services' picks has no route for them.
+    public func catalogRecommendations(services: [String], limit: Int) async throws -> TracksideCatalogRecommendations {
+        throw TracksideError.notFound
+    }
 }
 
 extension TracksideClient: CatalogService {}
@@ -87,6 +95,56 @@ public struct CatalogSearchAnswer: Sendable, Equatable {
     public var isEmpty: Bool { found.values.allSatisfy(\.isEmpty) }
 }
 
+/// A service's row of picks on one of your servers, with the service it comes from.
+public struct RecommendationShelf: Identifiable, Sendable, Hashable {
+    public let serverID: String
+    public let service: TracksideCatalogService
+    public var shelf: TracksideCatalogShelf
+
+    /// Unique across servers, and the same for as long as the service keeps the row.
+    public var id: String { "\(serverID)/\(shelf.id)" }
+
+    public init(serverID: String, service: TracksideCatalogService, shelf: TracksideCatalogShelf) {
+        self.serverID = serverID
+        self.service = service
+        self.shelf = shelf
+    }
+
+    /// The rows Play shows, as Apple's apps choose them: none that is the service's own
+    /// recently played or mostly repeats Play's Recently Played, without the albums Recently
+    /// Played already holds, and at most `perService` rows from each service.
+    /// - Parameter recent: Recently Played's albums, each as ``albumKey(title:artist:)`` makes it.
+    public static func shown(_ shelves: [RecommendationShelf], recent: Set<String>, perService: Int = 3) -> [RecommendationShelf] {
+        func repeats(_ pick: TracksideCatalogPick) -> Bool {
+            switch pick {
+            case .album(let album): recent.contains(albumKey(title: album.name, artist: album.artist ?? ""))
+            case .track(let track): track.album.map { recent.contains(albumKey(title: $0, artist: track.artistLine)) } ?? false
+            case .artist, .playlist, .radio: false
+            }
+        }
+        var counts: [String: Int] = [:]
+        return shelves.compactMap { row -> RecommendationShelf? in
+            let items = row.shelf.items
+            let kept = items.filter { !repeats($0) }
+            guard !kept.isEmpty, (items.count - kept.count) * 2 < items.count,
+                  !row.shelf.title.localizedLowercase.contains("recently played")
+            else { return nil }
+            let key = "\(row.serverID)/\(row.service.id)"
+            let count = counts[key, default: 0]
+            counts[key] = count + 1
+            guard count < perService else { return nil }
+            var shown = row
+            shown.shelf.items = kept
+            return shown
+        }
+    }
+
+    /// An album as Recently Played and the picks are matched: its title and artist, folded.
+    public static func albumKey(title: String, artist: String) -> String {
+        StatsCalculator.folded(title) + "\u{1F}" + StatsCalculator.folded(artist)
+    }
+}
+
 /// The music services on every Trackside server that has them, for search, their pages and
 /// playing. Shown only while `/me` says this user has them, so an older server shows nothing.
 ///
@@ -103,9 +161,33 @@ public final class StreamingCatalog {
     /// What each server lets this device play through its relay.
     public private(set) var playback: [String: TracksideMe.Catalog] = [:]
     public private(set) var serverNames: [String: String] = [:]
+    /// Each server's rows of the services' own picks, as last read. Nothing is asked until
+    /// Play first wants them.
+    public private(set) var picks: [String: [TracksideCatalogShelf]] = [:]
 
     @ObservationIgnored private var clients: [String: any CatalogService] = [:]
     @ObservationIgnored private var refreshes: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var picksRead: [String: PicksRead] = [:]
+    @ObservationIgnored private var picksAsking: Set<String> = []
+    /// Reads on their way, which a second load waits for rather than returning empty-handed.
+    @ObservationIgnored private var picksReads: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var picksRetries: [String: Task<Void, Never>] = [:]
+
+    /// When a server's picks were read, and when it may be asked again.
+    private struct PicksRead {
+        var at: Date?
+        /// Set by the server's Retry-After, when it's busy or can't reach its services.
+        var notBefore = Date.distantPast
+        /// Asked once more after a partial answer, so a slow service isn't asked forever.
+        var retriedPartial = false
+    }
+
+    /// How long a server's picks are shown before Play asks for them again.
+    nonisolated static let picksLast: TimeInterval = 20 * 60
+    /// The server keeps a partial answer briefly; asked again after that, once.
+    nonisolated static let partialRetry = Duration.seconds(12)
+    /// Picks asked for in each row: a shelf's worth to scroll through.
+    nonisolated static let picksPerShelf = 20
     @ObservationIgnored private let hidesNativeService: Bool
 
     public init(hidesNativeService: Bool = true) {
@@ -127,6 +209,10 @@ public final class StreamingCatalog {
     public func detach(serverID: String) {
         clients[serverID] = nil
         refreshes.removeValue(forKey: serverID)?.cancel()
+        picksRetries.removeValue(forKey: serverID)?.cancel()
+        picksRead[serverID] = nil
+        picksAsking.remove(serverID)
+        picks[serverID] = nil
         services[serverID] = nil
         states[serverID] = nil
         playback[serverID] = nil
@@ -149,8 +235,16 @@ public final class StreamingCatalog {
                 return
             }
             let shown = answer.services.filter { !(hidesNativeService && $0.isNativeOnApple) }
-            if services[serverID] != shown { services[serverID] = shown }
+            if services[serverID] != shown {
+                // A service signed in or added has picks of its own: the next visit asks.
+                if services[serverID] != nil { picksRead[serverID]?.at = nil }
+                services[serverID] = shown
+            }
             if states[serverID] != answer.state { states[serverID] = answer.state }
+            // Play's picks are ready by the time it shows them; a fresh read is kept a while.
+            if answer.state == .ok, shown.contains(where: \.isSignedIn) {
+                await loadRecommendations()
+            }
         }
     }
 
@@ -158,8 +252,17 @@ public final class StreamingCatalog {
     public func handle(_ event: TracksideEvent, from serverID: String) {
         guard clients[serverID] != nil else { return }
         switch event {
-        case .hello, .catalogServices:
+        case .hello:
+            // An event saying the services changed may have been missed.
+            picksRead[serverID]?.at = nil
             refresh(serverID)
+        case .catalogServices:
+            refresh(serverID)
+            // The server dropped its picks with the change: fresh ones, if Play has had some.
+            if picksRead[serverID] != nil {
+                picksRead[serverID] = PicksRead()
+                Task { await readPicks(from: [serverID]) }
+            }
         case .speakers(let state):
             // The services go and come with the speakers: both are reached the same way.
             if states[serverID] != state.state { states[serverID] = state.state }
@@ -252,6 +355,121 @@ public final class StreamingCatalog {
             return answer
         }
     }
+
+    // MARK: - Picks
+
+    /// Reads the services' picks from each server whose are missing or older than
+    /// ``picksLast``, every server at once and off the main actor. Carries on if the caller
+    /// is cancelled, so leaving Play doesn't waste an answer on its way.
+    public func loadRecommendations() async {
+        await readsOnTheirWay()
+        let now = Date.now
+        let due = serverIDs.filter { serverID in
+            guard clients[serverID] != nil, !picksAsking.contains(serverID),
+                  services[serverID]?.contains(where: \.isSignedIn) == true
+            else { return false }
+            let read = picksRead[serverID] ?? PicksRead()
+            return now >= read.notBefore && (read.at.map { now.timeIntervalSince($0) > Self.picksLast } ?? true)
+        }
+        if !due.isEmpty {
+            let id = UUID()
+            picksReads[id] = Task {
+                await readPicks(from: due)
+                picksReads[id] = nil
+            }
+        }
+        // This load's read, and any another load began while this one waited.
+        await readsOnTheirWay()
+    }
+
+    /// Waits for every read of the picks on its way, those begun meanwhile too.
+    private func readsOnTheirWay() async {
+        while let read = picksReads.values.first { await read.value }
+    }
+
+    /// The services' rows, server by server in a steady order, each with its service, from
+    /// the servers `includes` lets through. A row from a service not shown here, Apple Music
+    /// or one signed out since, is left out.
+    public func recommendationShelves(includes: (String) -> Bool = { _ in true }) -> [RecommendationShelf] {
+        serverIDs.filter(includes).flatMap { serverID in
+            let shown = services[serverID] ?? []
+            return (picks[serverID] ?? []).compactMap { shelf in
+                shown.first { $0.id == shelf.serviceID && $0.isSignedIn }.map { RecommendationShelf(serverID: serverID, service: $0, shelf: shelf) }
+            }
+        }
+    }
+
+    private func readPicks(from serverIDs: [String]) async {
+        let asks = serverIDs.compactMap { serverID in clients[serverID].map { (serverID: serverID, client: $0) } }.filter { !picksAsking.contains($0.serverID) }
+        guard !asks.isEmpty else { return }
+        picksAsking.formUnion(asks.map(\.serverID))
+        for (serverID, result) in await Self.askPicks(asks) {
+            take(result, from: serverID)
+        }
+    }
+
+    @concurrent
+    nonisolated private static func askPicks(_ asks: [(serverID: String, client: any CatalogService)]) async -> [(String, Result<TracksideCatalogRecommendations, any Error>)] {
+        await withTaskGroup(of: (String, Result<TracksideCatalogRecommendations, any Error>).self) { group in
+            for ask in asks {
+                group.addTask {
+                    do {
+                        return (ask.serverID, .success(try await ask.client.catalogRecommendations(services: [], limit: picksPerShelf)))
+                    } catch {
+                        return (ask.serverID, .failure(error))
+                    }
+                }
+            }
+            var answers: [(String, Result<TracksideCatalogRecommendations, any Error>)] = []
+            for await answer in group { answers.append(answer) }
+            return answers
+        }
+    }
+
+    private func take(_ result: Result<TracksideCatalogRecommendations, any Error>, from serverID: String) {
+        picksAsking.remove(serverID)
+        guard clients[serverID] != nil else { return }
+        var read = picksRead[serverID] ?? PicksRead()
+        switch result {
+        case .success(let answer):
+            let shelves = answer.shelves.filter { !$0.items.isEmpty }
+            if picks[serverID] != shelves { picks[serverID] = shelves }
+            read.at = .now
+            if answer.isComplete {
+                read.retriedPartial = false
+            } else if !read.retriedPartial {
+                read.retriedPartial = true
+                retryPicks(serverID)
+            }
+        case .failure(let error):
+            switch error {
+            case TracksideError.notFound, TracksideError.featureUnavailable:
+                // No picks on this server, or for this account: nothing until something changes.
+                picks[serverID] = nil
+                read.at = .now
+            case TracksideError.unavailable(_, let retryAfter):
+                read.notBefore = .now.addingTimeInterval(retryAfter ?? 10)
+            case TracksideError.rateLimited(let retryAfter):
+                read.notBefore = .now.addingTimeInterval(retryAfter ?? 30)
+            default:
+                // Offline or refused: what was shown stays, and the next visit asks again.
+                break
+            }
+        }
+        picksRead[serverID] = read
+    }
+
+    private func retryPicks(_ serverID: String) {
+        picksRetries[serverID]?.cancel()
+        picksRetries[serverID] = Task { [weak self] in
+            try? await Task.sleep(for: Self.partialRetry)
+            guard !Task.isCancelled, let self else { return }
+            picksRetries[serverID] = nil
+            await readPicks(from: [serverID])
+        }
+    }
+
+    // MARK: - Pages
 
     /// An item's page, from the server whose listing gave its ref.
     public func item(_ ref: String, on serverID: String, cursor: String? = nil) async throws -> TracksideCatalogItem {

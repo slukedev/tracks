@@ -83,7 +83,7 @@ struct SpeakerBoardTests {
         board.expect(.transport, on: "o1", expected: board.speaker("o1")!.expecting(.pause, at: S.start), token: token, deadline: later)
         board.accept(token, command: S.command(S.speaker(state: .paused), id: "j8"), deadline: later)
         let failure = board.settle(TracksideSpeakerCommandOutcome(commandID: "j8", speakerID: "o1", outcome: .failed, error: .init(code: "command_failed", message: nil)))
-        #expect(failure == SpeakerBoard.Failure(speakerID: "o1", control: .transport, purpose: .command, code: "command_failed"))
+        #expect(failure == SpeakerBoard.Failure(speakerID: "o1", control: .transport, purpose: .command, code: "command_failed", problem: .init(code: "command_failed")))
         #expect(board.speaker("o1")?.playback?.state == .playing)
 
         let refused = UUID()

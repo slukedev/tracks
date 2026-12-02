@@ -661,6 +661,35 @@ public struct TracksideSpeakerCommandOutcome: Codable, Sendable, Hashable {
     public struct Problem: Codable, Sendable, Hashable {
         public var code: String
         public var message: String?
+        /// Why the music system didn't carry it out, an open string: `service_busy`,
+        /// `speaker_not_allowed`, `queue_empty` and the like.
+        public var reason: String?
+        public var serviceID: String?
+        /// The speaker holding the service's stream, when this key can see it.
+        public var holderName: String?
+
+        public init(code: String, message: String? = nil, reason: String? = nil, serviceID: String? = nil, holderName: String? = nil) {
+            self.code = code
+            self.message = message
+            self.reason = reason
+            self.serviceID = serviceID
+            self.holderName = holderName
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case code, message, reason
+            case serviceID = "service_id"
+            case holderName = "holder_name"
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            code = (try? container.decodeIfPresent(String.self, forKey: .code)) ?? ""
+            message = try? container.decodeIfPresent(String.self, forKey: .message)
+            reason = try? container.decodeIfPresent(String.self, forKey: .reason)
+            serviceID = (try? container.decodeIfPresent(String.self, forKey: .serviceID))?.lowercased()
+            holderName = try? container.decodeIfPresent(String.self, forKey: .holderName)
+        }
     }
 
     public var commandID: String

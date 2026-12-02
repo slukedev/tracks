@@ -50,6 +50,8 @@ public struct SpeakerBoard: Sendable, Equatable {
         public let purpose: Purpose
         /// The server's code: one of contract 0.4's, `command_failed` or `timed_out`.
         public let code: String?
+        /// What the server said of a command its music system then didn't carry out.
+        public var problem: TracksideSpeakerCommandOutcome.Problem? = nil
     }
 
     public private(set) var state: TracksideSpeakerList.State = .ok
@@ -247,7 +249,7 @@ public struct SpeakerBoard: Sendable, Equatable {
             return nil
         case .failed:
             let item = pending.remove(at: index)
-            return Failure(speakerID: item.speakerID, control: item.control, purpose: item.purpose, code: outcome.error?.code ?? "command_failed")
+            return Failure(speakerID: item.speakerID, control: item.control, purpose: item.purpose, code: outcome.error?.code ?? "command_failed", problem: outcome.error)
         }
     }
 
