@@ -84,7 +84,7 @@ struct PlayScreen: View {
         .headerUnderBar()
         #else
         // On the Mac, Settings is the app menu's and Your Devices the window's.
-        .tabRoot("Play", opensDevicesAtLaunch: true, opensSettingsAtLaunch: LaunchScene.opensPlaySettings)
+        .tabRoot("Play", showsDevices: true, opensDevicesAtLaunch: true, opensSettingsAtLaunch: LaunchScene.opensPlaySettings)
         #endif
         .sheet(isPresented: $showsEditor) {
             PlayLayoutEditor()
