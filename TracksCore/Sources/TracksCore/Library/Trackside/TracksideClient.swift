@@ -381,8 +381,18 @@ public struct TracksideClient: Sendable {
     /// address made at another of the server's addresses is moved to the one in use, so a
     /// cover kept at home still loads away. Nil for an address that isn't the server's art.
     public func authorize(_ url: URL) -> URL? {
-        let base = endpoints.baseURL
-        if Self.isSameOrigin(url, base) { return withMediaToken(url) }
+        authorize(url, mediaBase: endpoints.mediaBaseURL())
+    }
+
+    /// ``authorize(_:)`` for a fetch about to happen: a plain HTTP address whose proof ran out
+    /// is proven again first, rather than the cover going out without the token.
+    public func authorizeForFetch(_ url: URL) async -> URL? {
+        authorize(url, mediaBase: await endpoints.provenMediaBaseURL())
+    }
+
+    private func authorize(_ url: URL, mediaBase: URL?) -> URL? {
+        let base = mediaBase ?? endpoints.baseURL
+        if Self.isSameOrigin(url, base) { return withMediaToken(url, at: mediaBase) }
         guard ServerCoverAddress.isTracksideArt(url),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let range = components.percentEncodedPath.range(of: "/api/v1/art/")
@@ -392,7 +402,7 @@ public struct TracksideClient: Sendable {
         reference.percentEncodedPath = String(components.percentEncodedPath[range.lowerBound...])
         reference.queryItems = query.isEmpty ? nil : query
         guard let relative = reference.string, let moved = Self.resolve(relative, against: base) else { return nil }
-        return withMediaToken(moved)
+        return withMediaToken(moved, at: mediaBase)
     }
 
     /// A media address the server gave, such as a playback decision's, resolved against the
@@ -401,11 +411,24 @@ public struct TracksideClient: Sendable {
         Self.resolve(reference, against: endpoints.baseURL).map(withMediaToken)
     }
 
-    /// The song for keeping, as a background download asks for it: the key goes in the
-    /// header, since a background session keeps its requests on disk.
+    /// ``mediaURL(_:)``, proving a plain HTTP address again first when its proof has run out.
+    /// Nil when no address could prove itself.
+    public func provenMediaURL(_ reference: String) async -> URL? {
+        guard let base = await endpoints.provenMediaBaseURL() else { return nil }
+        return Self.resolve(reference, against: base).map { withMediaToken($0, at: base) }
+    }
+
+    /// The song for keeping, as a background download asks for it: with the media token, never
+    /// the device key, since a background session keeps its requests on disk and follows
+    /// redirects on its own.
+    /// - Throws: ``TracksideError/mediaTokenExpired`` without a token that's still good; the
+    ///   owner renews and keeps it (``renewMediaToken()``) before asking.
     public func downloadRequest(songID: String, profile: String? = nil) async throws -> URLRequest {
-        var request = try Self.request(try await endpoints.provenBaseURL(), "songs/\(songID)/download", profile.map { ["profile": $0] } ?? [:], authorization: bearer)
-        request.setValue(nil, forHTTPHeaderField: "Accept")
+        guard let mediaToken, mediaToken.expiresAt > .now else { throw TracksideError.mediaTokenExpired }
+        let base = try await endpoints.provenBaseURL()
+        let url = Self.adding(mediaToken, to: try Self.url(base, "songs/\(songID)/download", profile.map { ["profile": $0] } ?? [:]), at: base)
+        var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
         // A transcode for keeping is made before it's sent, which can take a while.
         request.timeoutInterval = 300
         return request
@@ -601,10 +624,20 @@ public struct TracksideClient: Sendable {
         return (try? Self.url(base, path, query)).map(withMediaToken) ?? base
     }
 
-    /// Only an address at the server in use carries the token: one the server hands out for
-    /// somewhere else, such as a cover from the web, never sees it.
+    /// Only an address at the server in use carries the token, and over plain HTTP only while
+    /// that address is freshly proven (``ServerEndpoints/mediaBaseURL()``): one the server hands
+    /// out for somewhere else, such as a cover from the web, never sees it.
     private func withMediaToken(_ url: URL) -> URL {
-        guard let mediaToken, Self.isSameOrigin(url, endpoints.baseURL),
+        withMediaToken(url, at: endpoints.mediaBaseURL())
+    }
+
+    private func withMediaToken(_ url: URL, at mediaBase: URL?) -> URL {
+        guard let mediaToken else { return url }
+        return Self.adding(mediaToken, to: url, at: mediaBase)
+    }
+
+    static func adding(_ mediaToken: TracksideMediaToken, to url: URL, at base: URL?) -> URL {
+        guard let base, isSameOrigin(url, base),
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else { return url }
         var items = (components.queryItems ?? []).filter { $0.name != "mt" }
@@ -622,8 +655,11 @@ public struct TracksideClient: Sendable {
     /// Resolves a server's path against the address in use. The server's paths start at
     /// `/api/v1`; a server under a base path such as `/music` may or may not include it, and
     /// either way the answer lands under the base.
+    /// An absolute address is taken only over http or https.
     static func resolve(_ reference: String, against base: URL) -> URL? {
-        if let absolute = URL(string: reference), absolute.scheme != nil { return absolute }
+        if let absolute = URL(string: reference), let scheme = absolute.scheme?.lowercased() {
+            return scheme == "https" || scheme == "http" ? absolute : nil
+        }
         guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false),
               let relative = URLComponents(string: reference)
         else { return nil }

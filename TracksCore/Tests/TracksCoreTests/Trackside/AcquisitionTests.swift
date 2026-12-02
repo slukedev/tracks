@@ -49,9 +49,9 @@ struct AcquisitionTests {
     }
 
     @Test("an instant stream plays from the server with the media token")
-    func instantStream() throws {
+    func instantStream() async throws {
         var acquisition = try T.decode(TracksideAcquisition.self, APIExamples.acquisition)
-        let acquisitions = TracksideAcquisitions(client: T.client(StubTracksideTransport(body: "{}")), me: try T.decode(TracksideMe.self, APIExamples.me))
+        let acquisitions = TracksideAcquisitions(client: await T.provenClient(StubTracksideTransport(body: "{}")), me: try T.decode(TracksideMe.self, APIExamples.me))
         #expect(acquisitions.streamURL(for: acquisition) == nil)
         acquisition.stream = .init(hls: "/api/v1/acquisitions/q8w1/stream.m3u8", progressive: "/api/v1/acquisitions/q8w1/stream")
         #expect(acquisitions.streamURL(for: acquisition)?.absoluteString == "http://192.168.1.20:4747/api/v1/acquisitions/q8w1/stream.m3u8?mt=eyJ1Ijoi")

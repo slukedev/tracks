@@ -584,8 +584,8 @@ final class SharePlayController {
 
     // MARK: - Joining by code
 
-    /// Joins the SharePlay whose code was scanned. Scanned while this iPhone hosts its own,
-    /// it waits on whether to end that first (``pendingInvite``).
+    /// Joins the SharePlay whose code was scanned. Scanned while this iPhone hosts its own or
+    /// is in someone else's, it waits on whether to leave that first (``pendingInvite``).
     func join(_ invite: SharePlayInvite) {
         // Its own code, scanned off its own screen or a photo of it.
         if invite == self.invite { return }
@@ -597,15 +597,15 @@ final class SharePlayController {
         if role == .host, guestCount == 0, hostLinks.isEmpty, !hadCodeGuests {
             endHosting()
         }
-        if role == .host {
+        if role == .host || (role == .guest && guest.phase != .ended) {
             pendingInvite = invite
             return
         }
         joinByCode(invite)
     }
 
-    /// Ends this iPhone's own SharePlay, if it's still on, and joins the one whose code was
-    /// scanned.
+    /// Ends this iPhone's own SharePlay or leaves the one it's in, if either is still on, and
+    /// joins the one whose code was scanned.
     func endHostingAndJoin() {
         guard let invite = pendingInvite else { return }
         pendingInvite = nil

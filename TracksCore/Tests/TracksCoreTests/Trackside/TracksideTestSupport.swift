@@ -51,6 +51,13 @@ enum TracksideTesting {
         TracksideClient(serverID: "home", endpoints: endpoints(base: base), apiKey: apiKey, mediaToken: mediaToken, transport: transport)
     }
 
+    /// A client whose address has proven itself, as media addresses over plain HTTP need.
+    static func provenClient(_ transport: StubTracksideTransport, base: URL = home, mediaToken: TracksideMediaToken? = mediaToken) async -> TracksideClient {
+        let client = client(transport, base: base, mediaToken: mediaToken)
+        await client.endpoints.race()
+        return client
+    }
+
     static func query(_ url: URL) -> [String: String] {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         return Dictionary(items.map { ($0.name, $0.value ?? "") }) { first, _ in first }

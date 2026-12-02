@@ -75,6 +75,7 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
     private var queueRead: Task<Void, Never>?
     private var tierChange: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
+    private var opening: Task<Void, Never>?
     private var currentPlay: (entryID: String, id: String)?
 
     private var observations: [NSKeyValueObservation] = []
@@ -90,6 +91,7 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
         self.capture = capture
         super.init()
         follow(player)
+        music.followNetwork(self) { [weak self] in self?.networkChanged() }
         let center = NotificationCenter.default
         notifications.append(center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: nil) { [weak self] note in
             let item = (note.object as AnyObject?).map(ObjectIdentifier.init)
@@ -548,9 +550,35 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
         }
     }
 
-    /// Moves the player to a playlist, from its first segment.
+    /// The network changed: a relay playlist loaded over plain HTTP with the media token stops
+    /// asking that address. Playing, it's opened again through an address proven on the new
+    /// network; paused, it's let go, and opened afresh on play.
+    private func networkChanged() {
+        guard let item = player.currentItem,
+              MediaTokenExposure.stopsOnNetworkChange((item.asset as? AVURLAsset)?.url)
+        else { return }
+        // Stopped at once, not once the new address is proven: it'd go on asking meanwhile.
+        opening?.cancel()
+        player.replaceCurrentItem(with: nil)
+        if isMeantToPlay, case .open(let path) = follower.reopen() {
+            open(path)
+        } else {
+            follower.paused()
+        }
+    }
+
+    /// Moves the player to a playlist, from its first segment. A plain HTTP address whose
+    /// proof ran out is proven again first, so the media token never goes out without it.
     private func open(_ path: String) {
-        guard let client, let url = client.mediaURL(path) else { return }
+        guard let client else { return }
+        opening?.cancel()
+        opening = Task {
+            guard let url = await client.provenMediaURL(path), !Task.isCancelled else { return }
+            load(url)
+        }
+    }
+
+    private func load(_ url: URL) {
         let asset = AVURLAsset(url: url)
         if TracksideMediaTrust.shared.isPinned(url) {
             asset.resourceLoader.setDelegate(pinnedTrust, queue: PinnedMediaLoader.queue)
@@ -623,6 +651,7 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
         let wasPlaying = isMeantToPlay
         session = nil
         follower = RelayStreamFollower()
+        opening?.cancel()
         player.replaceCurrentItem(with: nil)
         isMeantToPlay = false
         unduck()
@@ -951,6 +980,8 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
         recovering = nil
         queueRead?.cancel()
         queueRead = nil
+        opening?.cancel()
+        opening = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         follower.paused()

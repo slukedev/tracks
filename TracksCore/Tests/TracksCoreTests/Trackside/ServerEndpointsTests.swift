@@ -277,7 +277,8 @@ struct ServerEndpointsTests {
         let stub = StubTracksideTransport(body: APIExamples.me)
         let client = TracksideClient(serverID: "home", endpoints: endpoints, apiKey: TracksideTesting.apiKey, mediaToken: nil, transport: stub)
         await #expect(throws: TracksideError.unproven) { try await client.me() }
-        await #expect(throws: TracksideError.unproven) { try await client.downloadRequest(songID: "s1") }
+        let withToken = client.with(mediaToken: TracksideTesting.mediaToken)
+        await #expect(throws: TracksideError.unproven) { try await withToken.downloadRequest(songID: "s1") }
         #expect(stub.requests.isEmpty)
     }
 
@@ -317,6 +318,68 @@ struct ServerEndpointsTests {
         addresses.clock.advance(by: .seconds(1))
         _ = try await endpoints.provenBaseURL()
         #expect(addresses.askedCount == 2)
+    }
+
+    @Test("over plain HTTP the media address is proven again before its proof runs out, and keeps it meanwhile")
+    func mediaAddressIsReproved() async throws {
+        let addresses = Addresses([Self.lan.url: .init()])
+        let endpoints = endpoints(addresses, current: Self.lan.url, candidates: [Self.lan], plainHTTPProofLifetime: .seconds(50))
+        _ = try await endpoints.provenBaseURL()
+        addresses.clock.advance(by: .seconds(39))
+        #expect(endpoints.mediaBaseURL() == Self.lan.url)
+        #expect(addresses.askedCount == 1)
+
+        // Into the last fifth of its proof: still signed, and proven again in the background.
+        addresses.clock.advance(by: .seconds(1))
+        #expect(endpoints.mediaBaseURL() == Self.lan.url)
+        while addresses.askedCount < 2 { await Task.yield() }
+        // Joins the race the media address started, so its proof is in before time moves.
+        #expect(await endpoints.race()?.url == Self.lan.url)
+        // Past the first proof's lifetime, inside the new one's.
+        addresses.clock.advance(by: .seconds(15))
+        #expect(endpoints.mediaBaseURL() == Self.lan.url)
+    }
+
+    @Test("a failed proof stops the media address, and media waits on another race only after a while")
+    func failedProofStopsMedia() async throws {
+        let addresses = Addresses([Self.lan.url: .init()])
+        let endpoints = endpoints(addresses, current: Self.lan.url, candidates: [Self.lan])
+        _ = try await endpoints.provenBaseURL()
+        #expect(endpoints.mediaBaseURL() == Self.lan.url)
+
+        addresses.set([Self.lan.url: .init(proof: .none)])
+        await endpoints.pathChanged()
+        #expect(endpoints.baseURL == Self.lan.url)
+        let asked = addresses.askedCount
+        #expect(await endpoints.provenMediaBaseURL() == nil)
+        #expect(endpoints.mediaBaseURL() == nil)
+        #expect(addresses.askedCount == asked)
+
+        addresses.set([Self.lan.url: .init()])
+        addresses.clock.advance(by: .seconds(31))
+        #expect(await endpoints.provenMediaBaseURL() == Self.lan.url)
+    }
+
+    @Test("a cover or relay fetched after the proof ran out waits for a new one instead of going unsigned")
+    func fetchWaitsForProof() async throws {
+        let addresses = Addresses([Self.lan.url: .init()])
+        let endpoints = endpoints(addresses, current: Self.lan.url, candidates: [Self.lan], plainHTTPProofLifetime: .seconds(50))
+        let client = TracksideClient(serverID: "home", endpoints: endpoints, apiKey: TracksideTesting.apiKey, mediaToken: TracksideTesting.mediaToken, transport: StubTracksideTransport(body: "{}"))
+        _ = try await endpoints.provenBaseURL()
+        addresses.clock.advance(by: .seconds(60))
+
+        let cover = client.artworkURL(id: "a1")
+        #expect(TracksideTesting.query(try #require(client.authorize(cover)))["mt"] == nil)
+        #expect(TracksideTesting.query(try #require(await client.authorizeForFetch(cover)))["mt"] == "eyJ1Ijoi")
+        addresses.clock.advance(by: .seconds(60))
+        let relay = try #require(await client.provenMediaURL("/api/v1/relay/r1/3/index.m3u8"))
+        #expect(TracksideTesting.query(relay)["mt"] == "eyJ1Ijoi")
+    }
+
+    @Test("the media address over https doesn't wait on a proof")
+    func mediaAddressOverHTTPS() {
+        let endpoints = endpoints(Addresses([:]))
+        #expect(endpoints.mediaBaseURL() == Self.public_.url)
     }
 
     @Test("a network change races again and moves to what answers now")

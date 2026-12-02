@@ -16,10 +16,26 @@ public struct URLSessionTracksideTransport: TracksideTransport {
         self.session = TracksidePinning.session(pins: pins)
     }
 
+    /// The most of a body Tracks reads, far past any page the API sends.
+    public static let maxBodyBytes = 16 * 1024 * 1024
+
+    /// - Throws: `URLError(.dataLengthExceedsMaximum)` for a body past ``maxBodyBytes``, as soon
+    ///   as its length says so or its bytes pass it.
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request)
+        let (bytes, response) = try await session.bytes(for: request)
         guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        return (data, response)
+        return (try await Self.collect(bytes, expectedLength: response.expectedContentLength, limit: Self.maxBodyBytes), response)
+    }
+
+    static func collect(_ bytes: some AsyncSequence<UInt8, any Error>, expectedLength: Int64, limit: Int) async throws -> Data {
+        guard expectedLength <= Int64(limit) else { throw URLError(.dataLengthExceedsMaximum) }
+        var body: [UInt8] = []
+        if expectedLength > 0 { body.reserveCapacity(Int(expectedLength)) }
+        for try await byte in bytes {
+            guard body.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
+            body.append(byte)
+        }
+        return Data(body)
     }
 }
 

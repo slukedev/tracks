@@ -148,8 +148,8 @@ struct ServerURLsTests {
     }
 
     @Test("a cover address carries no media token until it's fetched, and follows the address in use")
-    func coverSigning() throws {
-        let client = TracksideTesting.client(StubTracksideTransport(body: "{}"))
+    func coverSigning() async throws {
+        let client = await TracksideTesting.provenClient(StubTracksideTransport(body: "{}"))
         let cover = client.artworkURL(id: "a1", size: 600)
         #expect(TracksideTesting.query(cover)["mt"] == nil)
         let signed = try #require(client.authorize(cover))

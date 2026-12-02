@@ -82,7 +82,8 @@ final class Downloads {
     /// Where each download that broke off got to, so trying again picks up there (the system
     /// asks for the rest with `Range` and `If-Range`) rather than starting over. Kept in
     /// memory only: it holds the request, credentials and all.
-    @ObservationIgnored private var resumable: [String: (data: Data, bitRate: Int?)] = [:]
+    /// What a dropped download got so far, and the address it was asked of.
+    @ObservationIgnored private var resumable: [String: (data: Data, bitRate: Int?, from: URL?)] = [:]
     /// How often each download has picked up again on its own after the connection dropped.
     @ObservationIgnored private var resumes: [String: Int] = [:]
     /// Attempts stopped on purpose, whose cancellation isn't a failure.
@@ -181,7 +182,10 @@ final class Downloads {
             request.allowsExpensiveNetworkAccess = allowsCellular
             let attempt = UUID().uuidString
             let task: URLSessionDownloadTask
-            if let partial = resumable.removeValue(forKey: track.id), partial.bitRate == bitRate {
+            // Resume data asks the address it was cut off from again, with the same token. It's
+            // used only when that's the address just proven, never one from another network.
+            if let partial = resumable.removeValue(forKey: track.id), partial.bitRate == bitRate,
+               ServerSessions.isSameOrigin(partial.from, request.url) {
                 task = session.downloadTask(withResumeData: partial.data)
             } else {
                 task = session.downloadTask(with: request)
@@ -212,6 +216,48 @@ final class Downloads {
         guard !notStarted.isEmpty else { return }
         cancel(Set(notStarted.keys))
         start(notStarted.values.map(\.track))
+    }
+
+    /// The network changed: a Trackside download asking over plain HTTP with the media token,
+    /// waiting for connectivity say, is stopped with what it got so far and asked for again
+    /// through an address proven on the new network. Its partial data is used only when that's
+    /// the same address (``start(claimed:)``).
+    func networkChanged() {
+        session.getAllTasks { [weak self] tasks in
+            let found = tasks.compactMap { task -> (key: URLSessionTask, url: URL?)? in
+                guard task.state == .running || task.state == .suspended else { return nil }
+                return (task, task.currentRequest?.url ?? task.originalRequest?.url)
+            }
+            let exposed = MediaTokenExposure.toStop(found)
+            guard !exposed.isEmpty else { return }
+            Task { @MainActor in self?.askAgain(exposed) }
+        }
+    }
+
+    private func askAgain(_ tasks: [URLSessionTask]) {
+        for task in tasks {
+            guard let download = task as? URLSessionDownloadTask,
+                  let (trackID, attempt) = Self.parse(task.taskDescription),
+                  let current = pending[trackID], current.attempt == attempt
+            else {
+                task.cancel()
+                continue
+            }
+            // Its own word, a cancel, is ignored: it's asked for again here instead.
+            stoppedAttempts.insert(attempt)
+            let from = task.currentRequest?.url ?? task.originalRequest?.url
+            // What start(claimed:) compares against, not the rate Trackside was asked for.
+            let bitRate = StreamQuality.download.maxBitRate
+            download.cancel { [weak self] resumeData in
+                Task { @MainActor in
+                    guard let self, self.pending[trackID]?.attempt == attempt else { return }
+                    if let resumeData { self.resumable[trackID] = (resumeData, bitRate, from) }
+                    self.pending[trackID] = nil
+                    Self.save(self.pending, to: Self.pendingURL)
+                    await self.start(claimed: [current.track])
+                }
+            }
+        }
     }
 
     /// Stops a download under way.
@@ -295,7 +341,7 @@ final class Downloads {
     /// When each download's progress last changed, for the limit above.
     @ObservationIgnored private var shownAt: [String: ContinuousClock.Instant] = [:]
 
-    fileprivate func didFinish(_ trackID: String, attempt: String, fileName: String?, bytes: Int64, outcome: Outcome, resumeData: Data? = nil, droppedConnection: Bool = false) {
+    fileprivate func didFinish(_ trackID: String, attempt: String, fileName: String?, bytes: Int64, outcome: Outcome, resumeData: Data? = nil, resumesFrom: URL? = nil, droppedConnection: Bool = false) {
         let current = pending[trackID]
         // Stopped on purpose, or a newer attempt at the same song is under way: this one's
         // word is stale, and the file it landed isn't wanted.
@@ -329,7 +375,7 @@ final class Downloads {
             readFormat(of: trackID, fileName: fileName)
         case .failed(let reason):
             if let resumeData {
-                resumable[trackID] = (resumeData, current?.requestedBitRate)
+                resumable[trackID] = (resumeData, current?.requestedBitRate, resumesFrom)
             }
             // A connection that dropped mid-song, on a train say, picks up again on its own a
             // few times, a little later each time, before it's shown as failed.
@@ -479,6 +525,12 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unc
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let (id, attempt) = Downloads.parse(downloadTask.taskDescription) else { return }
+        guard ServerSessions.mayKeep(downloadTask) else {
+            Self.log.error("A download was redirected off its server, so it wasn't kept")
+            let reason = String(localized: "Your server sent it from somewhere else, so it wasn’t kept.")
+            Task { @MainActor in self.owner?.didFinish(id, attempt: attempt, fileName: nil, bytes: 0, outcome: .failed(reason)) }
+            return
+        }
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
         guard (200..<300).contains(status) else {
             let reason = String(localized: "The server wouldn't send it (\(status)).")
@@ -525,8 +577,9 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unc
             : Downloads.failureReason(for: error)
         let resumeData = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
         let dropped = code == .networkConnectionLost || code == .timedOut || code == .notConnectedToInternet
+        let resumesFrom = task.currentRequest?.url
         Task { @MainActor in
-            self.owner?.didFinish(id, attempt: attempt, fileName: nil, bytes: 0, outcome: .failed(reason), resumeData: resumeData, droppedConnection: dropped)
+            self.owner?.didFinish(id, attempt: attempt, fileName: nil, bytes: 0, outcome: .failed(reason), resumeData: resumeData, resumesFrom: resumesFrom, droppedConnection: dropped)
         }
     }
 
@@ -540,6 +593,13 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unc
     func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         let (disposition, credential) = TracksideMediaTrust.shared.answer(challenge)
         completionHandler(disposition, credential)
+    }
+
+    /// Apple documents this as never called for a background session, which follows
+    /// redirects itself; the finished download is checked instead (``ServerSessions/mayKeep(_:)``).
+    /// Kept so a system that does ask refuses the redirect before anything is sent.
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(ServerSessions.mayFollow(from: task.originalRequest?.url, to: request.url) ? request : nil)
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

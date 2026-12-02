@@ -16,8 +16,13 @@ public struct ServerSentEvent: Sendable, Equatable {
 
 /// Reads a `text/event-stream` as its bytes arrive, in pieces of any size, following the
 /// HTML standard's rules: comment lines are skipped, `data` lines join with line breaks, a
-/// blank line ends an event, and lines end with CR, LF or both.
+/// blank line ends an event, and lines end with CR, LF or both. A line over
+/// ``maxLineBytes`` or an event over ``maxEventBytes`` ends the stream with
+/// `URLError(.dataLengthExceedsMaximum)`, rather than holding whatever the server sends.
 public struct ServerSentEventParser: Sendable {
+    public static let maxLineBytes = 64 * 1024
+    public static let maxEventBytes = 1024 * 1024
+
     public private(set) var lastEventID: String?
     /// How long the server asks for between reconnects, where it says.
     public private(set) var retry: Duration?
@@ -27,34 +32,36 @@ public struct ServerSentEventParser: Sendable {
     private var isFirstLine = true
     private var eventType = ""
     private var data = ""
+    private var dataBytes = 0
     private var hasData = false
 
     public init(lastEventID: String? = nil) {
         self.lastEventID = lastEventID
     }
 
-    public mutating func push(_ bytes: some Sequence<UInt8>) -> [ServerSentEvent] {
+    public mutating func push(_ bytes: some Sequence<UInt8>) throws(URLError) -> [ServerSentEvent] {
         var events: [ServerSentEvent] = []
         for byte in bytes {
             switch byte {
             case 0x0D:
-                if let event = endLine() { events.append(event) }
+                if let event = try endLine() { events.append(event) }
                 afterCR = true
             case 0x0A:
                 if afterCR {
                     afterCR = false
-                } else if let event = endLine() {
+                } else if let event = try endLine() {
                     events.append(event)
                 }
             default:
                 afterCR = false
+                guard line.count < Self.maxLineBytes else { throw URLError(.dataLengthExceedsMaximum) }
                 line.append(byte)
             }
         }
         return events
     }
 
-    private mutating func endLine() -> ServerSentEvent? {
+    private mutating func endLine() throws(URLError) -> ServerSentEvent? {
         var text = String(decoding: line, as: UTF8.self)
         line.removeAll(keepingCapacity: true)
         if isFirstLine {
@@ -77,6 +84,8 @@ public struct ServerSentEventParser: Sendable {
         case "event":
             eventType = String(value)
         case "data":
+            dataBytes += value.utf8.count + (hasData ? 1 : 0)
+            guard dataBytes <= Self.maxEventBytes else { throw URLError(.dataLengthExceedsMaximum) }
             if hasData { data += "\n" }
             data += value
             hasData = true
@@ -94,6 +103,7 @@ public struct ServerSentEventParser: Sendable {
         defer {
             eventType = ""
             data = ""
+            dataBytes = 0
             hasData = false
         }
         guard hasData else { return nil }
@@ -269,7 +279,7 @@ public struct TracksideEventStream: Sendable {
                     var parser = ServerSentEventParser(lastEventID: lastID)
                     var connected = false
                     for try await chunk in bytes {
-                        for event in parser.push(chunk) {
+                        for event in try parser.push(chunk) {
                             if !connected {
                                 connected = true
                                 delay = firstDelay
@@ -289,6 +299,9 @@ public struct TracksideEventStream: Sendable {
                 } catch TracksideError.unauthenticated {
                     continuation.finish(throwing: TracksideError.unauthenticated)
                     return
+                } catch let error as URLError where error.code == .dataLengthExceedsMaximum {
+                    // The same oversized event would come again at once.
+                    delay = longestDelay
                 } catch {
                     if Task.isCancelled { break }
                 }

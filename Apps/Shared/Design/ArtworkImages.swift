@@ -124,7 +124,7 @@ nonisolated final class ArtworkImages: Sendable {
     /// cover fetched at home is there away from it.
     private static func data(for url: URL) async -> Data? {
         guard ServerCoverAddress.isServerCover(url) else {
-            return await download(url, with: session)
+            return await download(url, with: session).data
         }
         let isTrackside = ServerCoverAddress.isTracksideArt(url)
         let name = savedName(for: url)
@@ -146,8 +146,11 @@ nonisolated final class ArtworkImages: Sendable {
             // Last.fm, and asked for many at once, they turn it away and it finds none.
             // Trackside has its covers already, so several come at once.
             let limiter = isTrackside ? tracksideDownloads : serverDownloads
-            guard let data = (try? await limiter.run { await download(url, with: privateSession) }) ?? nil else {
-                if isTrackside { await misses.note(name) }
+            let fetched = try? await limiter.run { await download(url, with: privateSession) }
+            guard case .found(let data)? = fetched else {
+                // Only a cover the server says it hasn't got waits before it's asked for
+                // again: a refusal or a dropped connection may be gone by the next look.
+                if isTrackside, case .notFound? = fetched { await misses.note(name) }
                 return nil
             }
             if !isTrackside, await standIns.isStandIn(data, from: url) {
@@ -235,7 +238,7 @@ nonisolated final class ArtworkImages: Sendable {
             for id in ["ext-album-tracks-no-such-cover", "tracks-no-such-cover"] {
                 guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { continue }
                 components.queryItems = (components.queryItems ?? []).map { $0.name == "id" ? URLQueryItem(name: "id", value: id) : $0 }
-                guard let probe = components.url, let data = await download(probe, with: privateSession) else { continue }
+                guard let probe = components.url, let data = await download(probe, with: privateSession).data else { continue }
                 pictures.insert(ArtworkImages.digest(data))
             }
             return pictures
@@ -262,12 +265,25 @@ nonisolated final class ArtworkImages: Sendable {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func download(_ url: URL, with session: URLSession) async -> Data? {
+    private enum Fetched {
+        case found(Data)
+        case notFound
+        case failed
+
+        var data: Data? {
+            if case .found(let data) = self { data } else { nil }
+        }
+    }
+
+    private static func download(_ url: URL, with session: URLSession) async -> Fetched {
         // A server's cover address carries no credentials; it's signed only for the fetch.
-        guard let (data, response) = try? await session.data(from: ServerMediaSigning.shared.authorize(url)),
-              (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true
-        else { return nil }
-        return data
+        guard let (data, response) = try? await session.data(from: await ServerMediaSigning.shared.authorizeForFetch(url)) else { return .failed }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        switch status {
+        case 200..<300: return .found(data)
+        case 404, 410: return .notFound
+        default: return .failed
+        }
     }
 
     /// Where server covers are kept. Caches, so the system can clear it when space is short.

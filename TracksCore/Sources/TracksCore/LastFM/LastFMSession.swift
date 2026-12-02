@@ -55,12 +55,13 @@ public enum LastFMSessionStore {
         /// build without an access group) leaves the previous session working.
         func save(_ session: LastFMSession) -> Bool {
             let data = Data(session.sessionKey.utf8)
-            // The app can launch at login before the first unlock.
-            var status = keychain.write(data, to: Self.item(for: session.username), accessibility: .afterFirstUnlock)
+            // The app can launch at login, and scrobble in the background, before the first
+            // unlock. A backup never carries the key to another device.
+            var status = keychain.write(data, to: Self.item(for: session.username), accessibility: .afterFirstUnlockThisDeviceOnly)
             #if os(macOS)
             if status == errSecMissingEntitlement {
                 // A build without a keychain access group can only use the file-based keychain.
-                status = keychain.write(data, to: Self.legacyItem(for: session.username), accessibility: .afterFirstUnlock)
+                status = keychain.write(data, to: Self.legacyItem(for: session.username), accessibility: .afterFirstUnlockThisDeviceOnly)
             } else if status == errSecSuccess {
                 keychain.delete(Self.legacyItem(for: session.username))
             }
@@ -101,18 +102,31 @@ public enum LastFMSessionStore {
         }
 
         func readKey(for username: String) -> String? {
-            if let key = key(in: keychain.read(Self.item(for: username))) { return key }
+            if let key = key(in: keychain.read(Self.item(for: username))) {
+                keepForThisDeviceOnly(username)
+                return key
+            }
             #if os(macOS)
             // Moved across the first time it's read, so a Mac that connected before this keeps
             // its account. The old copy stays until the move has worked.
             guard let key = key(in: keychain.read(Self.legacyItem(for: username))) else { return nil }
-            if keychain.write(Data(key.utf8), to: Self.item(for: username), accessibility: .afterFirstUnlock) == errSecSuccess {
+            if keychain.write(Data(key.utf8), to: Self.item(for: username), accessibility: .afterFirstUnlockThisDeviceOnly) == errSecSuccess {
                 keychain.delete(Self.legacyItem(for: username))
             }
             return key
             #else
             return nil
             #endif
+        }
+
+        /// A key saved by an earlier build, or by one after a downgrade, could be restored onto
+        /// another device from a backup. Only its accessibility changes, in place, so there's
+        /// never a moment without it, and one signed out of meanwhile isn't brought back. A
+        /// refused change is tried again on the next read.
+        private func keepForThisDeviceOnly(_ username: String) {
+            let item = Self.item(for: username)
+            guard keychain.accessibility(of: item) == .afterFirstUnlock else { return }
+            _ = keychain.changeAccessibility(of: item, to: .afterFirstUnlockThisDeviceOnly)
         }
 
         private func key(in read: KeychainRead) -> String? {

@@ -17,9 +17,9 @@ struct TracksideClientTests {
         #expect(!(request.url?.absoluteString.contains("tsk_") ?? true))
     }
 
-    @Test("media addresses carry the media token and not the key; a download carries the key in its header")
+    @Test("media addresses carry the media token and not the key, a download included")
     func mediaAddresses() async throws {
-        let client = T.client(StubTracksideTransport(body: "{}"))
+        let client = await T.provenClient(StubTracksideTransport(body: "{}"))
         let stream = client.streamURL(songID: "s7m2")
         #expect(stream.path() == "/api/v1/songs/s7m2/stream")
         #expect(T.query(stream) == ["mt": "eyJ1Ijoi"])
@@ -30,9 +30,73 @@ struct TracksideClientTests {
         #expect(T.query(fetched) == ["mt": "eyJ1Ijoi", "size": "600"])
 
         let download = try await client.downloadRequest(songID: "s7m2", profile: "aac-256")
-        #expect(download.value(forHTTPHeaderField: "Authorization") == "Bearer tsk_9pQsecret")
+        #expect(download.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(download.allHTTPHeaderFields?.values.contains { $0.contains("tsk_") } != true)
+        #expect(!download.httpShouldHandleCookies)
         let url = try #require(download.url)
-        #expect(T.query(url) == ["profile": "aac-256"])
+        #expect(url.path() == "/api/v1/songs/s7m2/download")
+        #expect(T.query(url) == ["mt": "eyJ1Ijoi", "profile": "aac-256"])
+    }
+
+    @Test("a download without a good media token asks nothing, rather than minting one per song or sending the key", arguments: [
+        nil,
+        TracksideMediaToken(token: "old", expiresAt: .now.addingTimeInterval(-60)),
+    ])
+    func downloadNeedsToken(token: TracksideMediaToken?) async {
+        let stub = StubTracksideTransport(body: "{}")
+        await #expect(throws: TracksideError.mediaTokenExpired) {
+            _ = try await T.client(stub, mediaToken: token).downloadRequest(songID: "s7m2")
+        }
+        #expect(stub.requests.isEmpty)
+    }
+
+    @Test("a plain HTTP address gets the media token only while it's freshly proven on this network")
+    func mediaTokenNeedsProof() async throws {
+        let answers = Mutex(true)
+        let endpoints = ServerEndpoints(serverUUID: T.serverUUID, candidates: [TracksideServerURL(url: T.home, kind: .lan)], current: T.home, proofKey: T.deviceKey) { candidate, _, query in
+            guard answers.withLock({ $0 }) else { return TracksidePing(serverID: T.serverUUID) }
+            return T.proven(candidate.url, query)
+        }
+        let client = TracksideClient(serverID: "home", endpoints: endpoints, apiKey: T.apiKey, mediaToken: T.mediaToken, transport: StubTracksideTransport(body: "{}"))
+        let art = client.artworkURL(id: "c9d0")
+        let decided = "/api/v1/songs/s1/stream"
+
+        // Kept from last time, before anything has proven itself on this network.
+        #expect(T.query(client.streamURL(songID: "s1"))["mt"] == nil)
+        #expect(T.query(try #require(client.authorize(art)))["mt"] == nil)
+        #expect(T.query(try #require(client.mediaURL(decided)))["mt"] == nil)
+
+        await endpoints.race()
+        #expect(T.query(client.streamURL(songID: "s1"))["mt"] == "eyJ1Ijoi")
+        #expect(T.query(try #require(client.authorize(art)))["mt"] == "eyJ1Ijoi")
+        #expect(T.query(try #require(client.mediaURL(decided)))["mt"] == "eyJ1Ijoi")
+
+        // Another network now, where something at the same address can't prove it's the server.
+        answers.withLock { $0 = false }
+        await endpoints.pathChanged()
+        #expect(endpoints.baseURL == T.home)
+        #expect(T.query(client.streamURL(songID: "s1"))["mt"] == nil)
+        #expect(T.query(try #require(client.authorize(art)))["mt"] == nil)
+        #expect(T.query(try #require(client.mediaURL(decided)))["mt"] == nil)
+    }
+
+    @Test("an https address gets the media token without waiting on a proof")
+    func mediaTokenOverHTTPS() {
+        let base = URL(string: "https://music.example.com")!
+        let client = T.client(StubTracksideTransport(body: "{}"), base: base)
+        #expect(T.query(client.streamURL(songID: "s1"))["mt"] == "eyJ1Ijoi")
+    }
+
+    @Test("an address from the server is taken only over http or https", arguments: [
+        "file:///etc/hosts",
+        "javascript:alert(1)",
+        "data:audio/mpeg;base64,AAAA",
+        "ftp://192.168.1.20/a.mp3",
+        "tracks://song",
+    ])
+    func resolveRefusesOtherSchemes(reference: String) {
+        #expect(TracksideClient.resolve(reference, against: T.home) == nil)
+        #expect(T.client(StubTracksideTransport(body: "{}")).mediaURL(reference) == nil)
     }
 
     @Test("a server's paths land under the address in use, with or without its base path", arguments: [
@@ -195,9 +259,11 @@ struct TracksideClientTests {
     func failuresRace() async throws {
         let lan = TracksideServerURL(url: T.home, kind: .lan)
         let tailnet = TracksideServerURL(url: URL(string: "http://box.tailnet.ts.net:4747")!, kind: .tailnet)
+        // One address up at a time: with no local grace, a race between two that both answer
+        // goes to whichever is quicker, so the first would pick the tailnet now and then.
         let lanUp = Mutex(true)
         let endpoints = ServerEndpoints(serverUUID: T.serverUUID, candidates: [lan, tailnet], current: T.home, proofKey: T.deviceKey, localGrace: .zero) { candidate, _, query in
-            if candidate == lan, !lanUp.withLock({ $0 }) { throw URLError(.cannotConnectToHost) }
+            if (candidate == lan) != lanUp.withLock({ $0 }) { throw URLError(.cannotConnectToHost) }
             return T.proven(candidate.url, query)
         }
         #expect(await endpoints.race() == lan)

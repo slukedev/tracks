@@ -83,8 +83,8 @@ struct TracksideMediaTrustTests {
 @Suite("The media token")
 struct TracksideMediaTokenTests {
     @Test("goes only to the server in use, never to an address elsewhere the server hands out")
-    func onlyToTheServer() throws {
-        let client = TracksideTesting.client(StubTracksideTransport(body: "{}"))
+    func onlyToTheServer() async throws {
+        let client = await TracksideTesting.provenClient(StubTracksideTransport(body: "{}"))
         let local = try #require(client.mediaURL("/api/v1/songs/s1/stream"))
         #expect(TracksideTesting.query(local)["mt"] == "eyJ1Ijoi")
 

@@ -30,13 +30,27 @@ public actor ServerEndpoints {
     /// network went unnoticed.
     public let plainHTTPProofLifetime: Duration
 
-    /// Read without waiting on the actor, since media addresses are built synchronously.
-    private nonisolated let current: Mutex<URL>
+    /// The address in use and when it last proved itself, on ``elapsed``. Read without
+    /// waiting on the actor, since media addresses are built synchronously.
+    private nonisolated let current: Mutex<Current>
     private let probe: @Sendable (TracksideServerURL, Duration, [URLQueryItem]) async throws -> TracksidePing
     private var failures = 0
     private var racing: Task<TracksideServerURL?, Never>?
-    /// When the address in use last proved itself, on ``elapsed``.
-    private var provenAt: Duration?
+    /// When a race last started for a media address, so a page of covers starts one at most.
+    private var lastMediaRace: Duration?
+    /// When a race last found no address that proves itself, so media waits on another only
+    /// every so often.
+    private var lastFailedRace: Duration?
+
+    private struct Current {
+        var url: URL
+        var provenAt: Duration?
+    }
+
+    private var provenAt: Duration? {
+        get { current.withLock { $0.provenAt } }
+        set { current.withLock { $0.provenAt = newValue } }
+    }
     /// Time since these endpoints were made, and a wait on the same clock. A clock of the
     /// caller's, so the grace, the timeout and a proof's lifetime are measured as it keeps time.
     private let elapsed: @Sendable () -> Duration
@@ -63,7 +77,7 @@ public actor ServerEndpoints {
         self.candidates = candidates
         self.proofKey = proofKey
         self.pins = pins ?? TracksidePins(candidates)
-        self.current = Mutex(current)
+        self.current = Mutex(Current(url: current))
         self.localGrace = localGrace
         self.timeout = timeout
         self.plainHTTPProofLifetime = plainHTTPProofLifetime
@@ -83,7 +97,49 @@ public actor ServerEndpoints {
     /// The address requests go to now. Media addresses are built from it; anything that
     /// carries the device key asks ``provenBaseURL()`` instead.
     public nonisolated var baseURL: URL {
-        current.withLock { $0 }
+        current.withLock { $0.url }
+    }
+
+    /// The address in use when the media token may go to it: always over https, and over
+    /// plain HTTP only within ``plainHTTPProofLifetime`` of its last proof on this network. A
+    /// stranger's network answering at a home address never sees the token. A plain HTTP
+    /// address near the end of its proof, or past it, is proven again in the background;
+    /// ``provenMediaBaseURL()`` waits for that instead.
+    public nonisolated func mediaBaseURL() -> URL? {
+        let (url, provenAt) = current.withLock { ($0.url, $0.provenAt) }
+        if url.scheme?.lowercased() == "https" { return url }
+        guard let provenAt, elapsed() - provenAt < plainHTTPProofLifetime else {
+            Task { await self.reproveForMedia() }
+            return nil
+        }
+        if elapsed() - provenAt >= plainHTTPProofLifetime * 4 / 5 {
+            Task { await self.reproveForMedia() }
+        }
+        return url
+    }
+
+    /// ``mediaBaseURL()``, after proving the address again when its proof has run out. Waits
+    /// at most one race, and not at all within 30 seconds of a race that found nothing.
+    public func provenMediaBaseURL() async -> URL? {
+        if let url = freshMediaBaseURL() { return url }
+        if let lastFailedRace, elapsed() - lastFailedRace < .seconds(30) { return nil }
+        await race()
+        return freshMediaBaseURL()
+    }
+
+    private nonisolated func freshMediaBaseURL() -> URL? {
+        let (url, provenAt) = current.withLock { ($0.url, $0.provenAt) }
+        if url.scheme?.lowercased() == "https" { return url }
+        guard let provenAt, elapsed() - provenAt < plainHTTPProofLifetime else { return nil }
+        return url
+    }
+
+    private func reproveForMedia() async {
+        guard racing == nil else { return }
+        let now = elapsed()
+        if let lastMediaRace, now - lastMediaRace < .seconds(30) { return }
+        lastMediaRace = now
+        await race()
     }
 
     /// The address in use, once it has proven it is the server: after the last race, and
@@ -138,25 +194,34 @@ public actor ServerEndpoints {
     }
 
     /// Asks every address and switches to the best one that proves it is the server. A race
-    /// already running is joined rather than started again.
+    /// already running is joined rather than started again. The address in use keeps its
+    /// proof while the race runs; whatever invalidated it cleared it first.
     /// - Returns: the address chosen, or nil when none proved it, which leaves nothing proven.
     @discardableResult
     public func race() async -> TracksideServerURL? {
         if let racing { return await racing.value }
-        provenAt = nil
         let usable = requiresHTTPS ? candidates.filter { $0.url.scheme?.lowercased() == "https" } : candidates
+        // The result is kept before the task ends, so a caller that joined it sees it too.
         let task = Task { [serverUUID, proofKey, localGrace, timeout, sleep, probe] in
-            await Self.pick(from: usable, serverUUID: serverUUID, proofKey: proofKey, localGrace: localGrace, timeout: timeout, sleep: sleep, probe: probe)
+            let chosen = await Self.pick(from: usable, serverUUID: serverUUID, proofKey: proofKey, localGrace: localGrace, timeout: timeout, sleep: sleep, probe: probe)
+            self.finishRace(chosen)
+            return chosen
         }
         racing = task
-        let chosen = await task.value
+        return await task.value
+    }
+
+    private func finishRace(_ chosen: TracksideServerURL?) {
         racing = nil
         failures = 0
+        let now = elapsed()
         if let chosen {
-            current.withLock { $0 = chosen.url }
-            provenAt = elapsed()
+            current.withLock { $0 = Current(url: chosen.url, provenAt: now) }
+            lastFailedRace = nil
+        } else {
+            provenAt = nil
+            lastFailedRace = now
         }
-        return chosen
     }
 
     /// The network changed: Wi-Fi joined or left, a VPN came up. Nothing is sent with the key

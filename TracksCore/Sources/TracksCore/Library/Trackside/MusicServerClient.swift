@@ -50,6 +50,9 @@ public protocol MusicServerClient: Sendable {
 
     /// The address signed for one fetch, if it's one of this server's; nil for any other.
     func authorize(_ url: URL) -> URL?
+    /// ``authorize(_:)`` for a fetch about to happen, once anything the signing needs is
+    /// ready, such as a fresh proof of the server's address.
+    func authorizeForFetch(_ url: URL) async -> URL?
 
     func star(songID: String) async throws
     func unstar(songID: String) async throws
@@ -63,6 +66,8 @@ public protocol MusicServerClient: Sendable {
 
 extension MusicServerClient {
     public func serverPicks(count: Int) async throws -> [SubsonicSong]? { nil }
+
+    public func authorizeForFetch(_ url: URL) async -> URL? { authorize(url) }
 }
 
 /// Where the next page of a search's songs starts: an offset on Subsonic, a cursor on

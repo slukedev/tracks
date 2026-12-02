@@ -10,7 +10,7 @@ struct KeychainItem: Hashable, Sendable {
     var isLegacyMacKeychain = false
 }
 
-enum KeychainAccessibility: Sendable {
+enum KeychainAccessibility: Sendable, Equatable {
     /// Readable once the device has been unlocked after starting up, and restored with an
     /// encrypted backup onto another device.
     case afterFirstUnlock
@@ -35,6 +35,11 @@ protocol KeychainStoring: Sendable {
     func write(_ data: Data, to item: KeychainItem, accessibility: KeychainAccessibility) -> OSStatus
     @discardableResult
     func delete(_ item: KeychainItem) -> OSStatus
+    /// Nil when the item is missing, can't be read now, or is in the legacy Mac keychain.
+    func accessibility(of item: KeychainItem) -> KeychainAccessibility?
+    /// Changes an existing item's accessibility and never adds one, so an item another process
+    /// just deleted stays deleted.
+    func changeAccessibility(of item: KeychainItem, to accessibility: KeychainAccessibility) -> OSStatus
 }
 
 struct SystemKeychain: KeychainStoring {
@@ -72,6 +77,25 @@ struct SystemKeychain: KeychainStoring {
     @discardableResult
     func delete(_ item: KeychainItem) -> OSStatus {
         SecItemDelete(Self.query(for: item) as CFDictionary)
+    }
+
+    func accessibility(of item: KeychainItem) -> KeychainAccessibility? {
+        guard !item.isLegacyMacKeychain else { return nil }
+        var query = Self.query(for: item)
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let attributes = result as? [String: Any],
+              let value = attributes[kSecAttrAccessible as String] as? String
+        else { return nil }
+        return [KeychainAccessibility.afterFirstUnlock, .afterFirstUnlockThisDeviceOnly].first { Self.value(for: $0) as String == value }
+    }
+
+    func changeAccessibility(of item: KeychainItem, to accessibility: KeychainAccessibility) -> OSStatus {
+        guard !item.isLegacyMacKeychain else { return errSecSuccess }
+        let attributes = [kSecAttrAccessible as String: Self.value(for: accessibility)]
+        return SecItemUpdate(Self.query(for: item) as CFDictionary, attributes as CFDictionary)
     }
 
     private static func query(for item: KeychainItem) -> [String: Any] {
