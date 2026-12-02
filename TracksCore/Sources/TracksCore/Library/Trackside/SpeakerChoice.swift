@@ -69,6 +69,19 @@ public struct SpeakerChoice: Codable, Sendable, Equatable {
         isPlaying ? nil : playedAt.addingTimeInterval(Self.idleRelease)
     }
 
+    // MARK: - Where music goes
+
+    /// Whether music started here goes to the chosen speaker: only when it's started in
+    /// Tracks itself, on the same terms on iPhone and Mac. Music from the car, the Lock Screen,
+    /// media keys, AirPods or Siri while Tracks is away plays here, and the speaker is let go.
+    /// - Parameters:
+    ///   - appIsInFront: Tracks' window is open and in use: the app in front on Mac, a scene
+    ///     in the foreground on iPhone.
+    ///   - carIsConnected: CarPlay shows Tracks: what plays is meant for the car.
+    public static func follows(appIsInFront: Bool, carIsConnected: Bool) -> Bool {
+        appIsInFront && !carIsConnected
+    }
+
     // MARK: - Kept across restarts
 
     /// The choice saved before the app closed, unless it's been idle too long since. One that

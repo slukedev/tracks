@@ -2,6 +2,8 @@ import Foundation
 import TracksCore
 #if os(iOS)
 import UIKit
+#else
+import AppKit
 #endif
 
 /// Your servers' speakers in the main player, as Spotify Connect shows a speaker: the music
@@ -319,6 +321,15 @@ extension AppModel {
         }
         if player.isPlaying { player.togglePlayPause() }
         speakerRouting.refused = (address, request, context, shuffled, .now)
+        if case .relay(let queue) = request, !queue.pending.isEmpty {
+            // The songs still to come join the speaker's queue once found, as they would here.
+            Task { [weak self] in
+                guard let self else { return }
+                let entries = await relayEntries(for: queue.pending, on: queue.serverID).compactMap(\.self)
+                guard !entries.isEmpty, controlledSpeaker == address else { return }
+                await speakers.add(entries.map(\.item), to: address)
+            }
+        }
         return true
     }
 
@@ -389,13 +400,18 @@ extension AppModel {
         if controlledSpeaker == address { controlledSpeaker = nil }
     }
 
-    /// Whether Tracks is open on this device's screen, rather than playing from the car or the
-    /// Lock Screen.
+    /// Whether music started now is meant for the chosen speaker: started in Tracks itself,
+    /// not from the car, the Lock Screen, media keys or Siri while it's away.
     private var isInFront: Bool {
         #if os(iOS)
-        UIApplication.shared.connectedScenes.contains { $0.session.role == .windowApplication && $0.activationState != .background }
+        let scenes = UIApplication.shared.connectedScenes
+        return SpeakerChoice.follows(
+            appIsInFront: scenes.contains { $0.session.role == .windowApplication && $0.activationState == .foregroundActive },
+            carIsConnected: scenes.contains { $0.session.role == .carTemplateApplication }
+        )
         #else
-        true
+        // The menu bar's player is Tracks in use too, though it doesn't bring the app forward.
+        return SpeakerChoice.follows(appIsInFront: NSApp.isActive || NSApp.keyWindow != nil, carIsConnected: false)
         #endif
     }
 }

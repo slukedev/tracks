@@ -461,6 +461,21 @@ public final class SpeakersStore {
         }
     }
 
+    /// Adds songs to the end of a speaker's queue, quietly: the songs still to come of a
+    /// queue just sent there.
+    /// - Returns: whether the server took them.
+    @discardableResult
+    public func add(_ items: [TracksideSpeakerPlayRequest.Item], to address: SpeakerAddress) async -> Bool {
+        guard !items.isEmpty, let service = services[address.serverID], speaker(address) != nil else { return false }
+        let request = TracksideSpeakerPlayRequest(items: Array(items.prefix(TracksideSpeakerPlayRequest.itemLimit)), mode: .add)
+        do {
+            _ = try await service.play(on: address.speakerID, request, key: UUID().uuidString)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     /// Moves what this device's relay plays to a speaker, where it's got to, as the server
     /// keeps it: the relay's queue, with its music services' tracks. The row says it's
     /// connecting at once.

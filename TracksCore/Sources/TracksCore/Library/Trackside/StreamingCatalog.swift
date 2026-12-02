@@ -362,7 +362,7 @@ public final class StreamingCatalog {
     /// ``picksLast``, every server at once and off the main actor. Carries on if the caller
     /// is cancelled, so leaving Play doesn't waste an answer on its way.
     public func loadRecommendations() async {
-        for read in picksReads.values { await read.value }
+        await readsOnTheirWay()
         let now = Date.now
         let due = serverIDs.filter { serverID in
             guard clients[serverID] != nil, !picksAsking.contains(serverID),
@@ -371,12 +371,20 @@ public final class StreamingCatalog {
             let read = picksRead[serverID] ?? PicksRead()
             return now >= read.notBefore && (read.at.map { now.timeIntervalSince($0) > Self.picksLast } ?? true)
         }
-        guard !due.isEmpty else { return }
-        let id = UUID()
-        let read = Task { await readPicks(from: due) }
-        picksReads[id] = read
-        await read.value
-        picksReads[id] = nil
+        if !due.isEmpty {
+            let id = UUID()
+            picksReads[id] = Task {
+                await readPicks(from: due)
+                picksReads[id] = nil
+            }
+        }
+        // This load's read, and any another load began while this one waited.
+        await readsOnTheirWay()
+    }
+
+    /// Waits for every read of the picks on its way, those begun meanwhile too.
+    private func readsOnTheirWay() async {
+        while let read = picksReads.values.first { await read.value }
     }
 
     /// The services' rows, server by server in a steady order, each with its service, from

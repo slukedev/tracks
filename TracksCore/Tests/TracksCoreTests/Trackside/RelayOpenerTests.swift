@@ -140,4 +140,40 @@ struct RelayOpenerTests {
         #expect(RelayFirstAudio.stalled(.ready) == "Music Assistant didn't send any music. Your server's dashboard says why.")
         #expect(RelayFirstAudio.stalled(.playing) == nil)
     }
+
+    @Test("taps between two servers open one session on each, and a start on one server never stands in for the other's")
+    func twoServers() async throws {
+        let home = Server()
+        let cabin = Server()
+        let opener = RelayOpener()
+        async let a = opener.open(serverID: "home", play: playA) { try await home.start($0) }
+        await settle(home, starts: 1)
+        async let b = opener.open(serverID: "cabin", play: playB) { try await cabin.start($0) }
+        await settle(cabin, starts: 1)
+        // Back to the first server while both are on their way: it waits for its own start.
+        async let c = opener.open(serverID: "home", play: playA) { try await home.start($0) }
+        await settle(home, starts: 1)
+        #expect(opener.isOpening(on: "home") && opener.isOpening(on: "cabin"))
+        await cabin.answer(with: .success(try session()))
+        await home.answer(with: .success(try session()))
+        let (first, second, third) = try await (a, b, c)
+        #expect(await home.starts == [playA])
+        #expect(await cabin.starts == [playB])
+        #expect(first.session.id == third.session.id && third.played)
+        #expect(second.played)
+        #expect(!opener.isOpening)
+    }
+
+    @Test("a session that opens after a newer tap moved to another server is ended; on the same server it's kept")
+    func orphans() {
+        #expect(RelayOpener.keep(openedOn: "home", current: "home") == .adopt)
+        #expect(RelayOpener.keep(openedOn: "home", current: "cabin") == .end)
+        #expect(RelayOpener.keep(openedOn: "home", current: nil) == .end)
+    }
+
+    @Test("a stream that sits silent is read again well before the wait for first audio runs out")
+    func silence() {
+        #expect(RelayFirstAudio.silence < RelayFirstAudio.beforeAudioInAll / 4)
+        #expect(RelayFirstAudio.beforeAudioInAll >= .seconds(25))
+    }
 }

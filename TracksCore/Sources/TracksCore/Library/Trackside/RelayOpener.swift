@@ -1,12 +1,12 @@
 import Foundation
 
-/// Opens this device's relay session one start at a time.
+/// Opens this device's relay sessions one start per server at a time.
 ///
 /// A start gives up the main actor for its network call, so a second tap, or Play straight
 /// after a new queue, used to ask the server for another session before the first answered:
 /// two relays for one device, one of them never heard. A start asked while another is on its
 /// way to the same server waits for that one instead, and only a play that one didn't carry
-/// is left for the caller to send.
+/// is left for the caller to send. Starts on different servers don't wait on each other.
 @MainActor
 public final class RelayOpener {
     /// A session, and whether the play asked for went with it.
@@ -17,17 +17,18 @@ public final class RelayOpener {
 
     private struct Opening {
         let token: UUID
-        let serverID: String
         let play: TracksideSpeakerPlayRequest?
         let task: Task<TracksideRelaySession, any Error>
     }
 
-    private var opening: Opening?
+    private var opening: [String: Opening] = [:]
 
     public init() {}
 
-    /// Whether a start is on its way.
-    public var isOpening: Bool { opening != nil }
+    /// Whether a start is on its way to any server.
+    public var isOpening: Bool { !opening.isEmpty }
+
+    public func isOpening(on serverID: String) -> Bool { opening[serverID] != nil }
 
     /// Opens the session on `serverID`, starting it with `play`.
     /// - Parameter start: asks the server for a session with this play in it.
@@ -38,7 +39,7 @@ public final class RelayOpener {
         play: TracksideSpeakerPlayRequest?,
         start: @escaping @Sendable (TracksideSpeakerPlayRequest?) async throws -> TracksideRelaySession
     ) async throws -> Opened {
-        if let pending = opening, pending.serverID == serverID {
+        if let pending = opening[serverID] {
             let same = play == nil || pending.play == play
             do {
                 let session = try await pending.task.value
@@ -48,17 +49,35 @@ public final class RelayOpener {
             } catch {
                 if same { throw error }
             }
+            // Another ask may have started a new one while this waited.
+            if let newer = opening[serverID], newer.token != pending.token {
+                return try await open(serverID: serverID, play: play, start: start)
+            }
         }
         let token = UUID()
         let task = Task { try await start(play) }
-        opening = Opening(token: token, serverID: serverID, play: play, task: task)
-        defer { if opening?.token == token { opening = nil } }
+        opening[serverID] = Opening(token: token, play: play, task: task)
+        defer { if opening[serverID]?.token == token { opening[serverID] = nil } }
         return Opened(session: try await task.value, played: true)
     }
 
-    /// Forgets a start on its way: the server was lost, or this device's relay reset.
-    public func reset() {
-        opening = nil
+    /// What to do with a session that opened for a start: keep it, as this device's relay,
+    /// or end it, as nothing here will play it.
+    public enum Keep: Sendable, Equatable {
+        case adopt
+        case end
+    }
+
+    /// A session opened on `serverID` while the relay now plays from `current`: kept when it's
+    /// the same server, whether or not a newer tap took over, since it's this device's
+    /// relay there. One left on another server would play to no one.
+    public static func keep(openedOn serverID: String, current: String?) -> Keep {
+        serverID == current ? .adopt : .end
+    }
+
+    /// Forgets the starts on their way: the server was lost, or this device's relay reset.
+    public func reset(_ serverID: String? = nil) {
+        if let serverID { opening[serverID] = nil } else { opening = [:] }
     }
 }
 
@@ -75,6 +94,13 @@ public enum RelayFirstAudio {
         let waits = hasPlayedAudio ? afterAudio : beforeAudio
         return waits.indices.contains(attempt) ? waits[attempt] : nil
     }
+
+    /// How long a playlist may sit without audio, and without failing, before it's read
+    /// again as one that failed: a stream that never starts doesn't say so.
+    public static let silence: Duration = .seconds(4)
+
+    /// How long the tries before audio wait in all, about 30 seconds.
+    public static var beforeAudioInAll: Duration { beforeAudio.reduce(.zero, +) }
 
     /// Where a play stopped short with no music: Music Assistant never took this device as a
     /// player, or took the play and sent nothing. Nil when the session says neither.

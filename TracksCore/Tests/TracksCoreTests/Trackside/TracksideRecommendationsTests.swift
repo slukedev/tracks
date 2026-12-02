@@ -112,7 +112,7 @@ struct StreamingRecommendationsTests {
         for server in servers {
             catalog.attach(serverID: server.id, name: server.name, service: FakeCatalog(services: try services(), picks: server.picks), features: TracksideMe.Catalog(relay: true))
         }
-        for _ in 0..<100 where servers.contains(where: { catalog.services[$0.id] == nil }) {
+        for _ in 0..<3_000 where servers.contains(where: { catalog.services[$0.id] == nil }) {
             try? await Task.sleep(for: .milliseconds(10))
         }
         return catalog

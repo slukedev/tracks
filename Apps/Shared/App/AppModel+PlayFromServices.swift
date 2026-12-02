@@ -6,106 +6,96 @@ import TracksCore
 /// service comes before every copy of yours that can play now, through the server's relay.
 /// Its matches are looked up on the service by name and kept, so a song is asked for once.
 extension AppModel {
-    /// How long a service is given to say it has a song before it's passed over.
+    /// How long the services together are given to say they have the song asked for before
+    /// it plays from your copy instead.
     static let serviceLookup: Duration = .milliseconds(2_500)
+    /// How long the rest of a queue's songs are looked up for, while its first ones play.
+    static let queueLookup: Duration = .seconds(20)
 
     var serviceMatches: ServiceMatches { ServiceLookup.matches(for: streaming) }
 
     /// The services to try a song on first, in Play From order: empty when a copy of yours
-    /// comes first, so it plays at once without asking anyone.
+    /// comes first, so it plays at once without asking anyone. The chosen speaker's server
+    /// is tried first where more than one has a service, so the queue can play there.
     func servicesFirst(for song: HistorySong) -> [ServiceStreamer] {
         guard !isDemoLaunch else { return [] }
         let streamers = streaming.streamers
         guard !streamers.isEmpty else { return [] }
         let playable = copies(of: song, catalog: nil).filter(\.canPlay).map(\.place)
-        return ServiceFirst.streamers(order: yourMusic.playFromOrder, playable: playable, streamers: streamers)
+        return ServiceFirst.streamers(order: yourMusic.playFromOrder, playable: playable, streamers: streamers, preferring: controlledSpeaker?.serverID)
     }
 
-    /// Whether a music service would play the song before any copy of yours: then it's the
-    /// service's to keep, and the server isn't asked to fetch it.
+    /// Whether a music service plays the song before any copy of yours and is known to have
+    /// it: then it's the service's to keep, and Get isn't offered. A song no service has been
+    /// found to have keeps Get. Cheap, as Get asks it of every row it draws: your copies are
+    /// only looked at once a service is known to have the song.
     func playsFromService(title: String, artist: String) -> Bool {
-        !servicesFirst(for: HistorySong(songID: "", title: title, artistName: artist)).isEmpty
+        let streamers = streaming.streamers
+        guard !isDemoLaunch, !streamers.isEmpty else { return false }
+        let identity = SongIdentity.key(title: title, artistName: artist)
+        guard serviceMatches.hasFound(identity, on: streamers) else { return false }
+        let first = servicesFirst(for: HistorySong(songID: "", title: title, artistName: artist))
+        return serviceMatches.hasFound(identity, on: first)
     }
 
     /// The queue as it plays through a relay, when Play From puts a service before the copy of
     /// yours the asked-for song would play from and the service has it. Nil plays it as before.
+    ///
+    /// The services are asked for the song at once, with one limit on the wait, and it starts
+    /// with the songs known now; those after the first that needs looking up are found while
+    /// it plays and join its end.
     func serviceQueue(for request: PlayRequest, context: PlayContext) async -> PlayRequest? {
         guard let (songs, start) = Self.songs(in: request), songs.indices.contains(start) else { return nil }
         let first = servicesFirst(for: songs[start])
         guard !first.isEmpty else { return nil }
         let matches = serviceMatches
-        var lead: (streamer: ServiceStreamer, track: TracksideCatalogTrack)?
-        for streamer in first {
-            let song = songs[start]
-            if let track = await Self.within(Self.serviceLookup, { await matches.find(streamer, title: song.title, artist: song.artistName) }) ?? nil {
-                lead = (streamer, track)
-                break
-            }
-        }
-        guard let lead else { return nil }
+        let song = songs[start]
+        guard let lead = await ServiceLead.find(first, within: Self.serviceLookup, find: { streamer in
+            await matches.find(streamer, title: song.title, artist: song.artistName)
+        }) else { return nil }
         let serverID = lead.streamer.serverID
         // A long queue keeps the songs around the one asked for, as the relay takes them.
         let limit = TracksideSpeakerPlayRequest.itemLimit
         let from = max(0, min(start - limit / 4, songs.count - limit))
         let window = Array(songs[from..<min(songs.count, from + limit)])
-        let others = await relayEntries(for: window, on: serverID, skipping: start - from)
-        var entries: [RelayEntry] = []
-        var startIndex = 0
-        for (offset, entry) in others.enumerated() {
-            if offset == start - from {
-                startIndex = entries.count
-                entries.append(RelayEntry(lead.track))
-            } else if let entry {
-                entries.append(entry)
+        let plans = relayPlans(for: window, on: serverID)
+        var known: [Int: RelayEntry?] = [:]
+        for (index, plan) in plans.enumerated() where index != start - from {
+            if plan.streamers.isEmpty {
+                known[index] = .some(plan.own)
+            } else if let answer = await matches.knownFirst(plan.streamers, identity: SongIdentity.key(title: plan.song.title, artistName: plan.song.artistName)) {
+                known[index] = .some(answer.map(RelayEntry.init) ?? plan.own)
             }
         }
-        return .relay(RelayQueue(serverID: serverID, entries: entries, start: startIndex, context: RelayPlayerEngine.speakerContext(context)))
+        let split = ServiceQueueSplit.split(count: window.count, start: start - from, lead: RelayEntry(lead.track)) { known[$0] }
+        var queue = RelayQueue(serverID: serverID, entries: split.entries, start: split.start, context: RelayPlayerEngine.speakerContext(context))
+        queue.pending = Array(window[split.pending])
+        return .relay(queue)
     }
 
-    /// Each song as the relay on `serverID` plays it: from that server's services where Play
-    /// From puts them first and they have it, otherwise that server's own copy. Nil for a song
-    /// it can't play, which the queue leaves out. Looked up a few at a time, within the
-    /// lookup's time; a song not answered by then plays from your copy or is left out.
-    func relayEntries(for songs: [HistorySong], on serverID: String, skipping skipped: Int? = nil) async -> [RelayEntry?] {
-        let matches = serviceMatches
-        let plans: [(song: HistorySong, streamers: [ServiceStreamer], own: RelayEntry?)] = songs.map { song in
+    /// Each song's services on `serverID` that come first in Play From, and that server's own
+    /// copy of it.
+    private func relayPlans(for songs: [HistorySong], on serverID: String) -> [(song: HistorySong, streamers: [ServiceStreamer], own: RelayEntry?)] {
+        songs.map { song in
             let own = yourMusic.index.tracks(withIdentity: SongIdentity.key(title: song.title, artistName: song.artistName))
                 .lazy.compactMap { RelayEntry($0, on: serverID) }.first
             return (song, servicesFirst(for: song).filter { $0.serverID == serverID }, own)
         }
-        let lookups = plans.enumerated().map { index, plan in
-            (title: plan.song.title, artist: plan.song.artistName, streamers: index == skipped ? [] : plan.streamers)
-        }
-        let found: [Int: TracksideCatalogTrack] = await Self.within(Self.serviceLookup) {
-            await Self.lookUp(lookups, in: matches)
-        } ?? [:]
-        return plans.enumerated().map { index, plan in
-            if let track = found[index] { return RelayEntry(track) }
-            return plan.own
-        }
     }
 
-    /// Each song looked up on its services in turn, four songs at a time.
-    nonisolated private static func lookUp(_ lookups: [(title: String, artist: String, streamers: [ServiceStreamer])], in matches: ServiceMatches) async -> [Int: TracksideCatalogTrack] {
-        await withTaskGroup(of: (Int, TracksideCatalogTrack?).self) { group in
-            var pending = lookups.indices.filter { !lookups[$0].streamers.isEmpty }[...]
-            var answers: [Int: TracksideCatalogTrack] = [:]
-            func add() {
-                guard let index = pending.popFirst() else { return }
-                let lookup = lookups[index]
-                group.addTask {
-                    for streamer in lookup.streamers {
-                        if let track = await matches.find(streamer, title: lookup.title, artist: lookup.artist) { return (index, track) }
-                    }
-                    return (index, nil)
-                }
-            }
-            for _ in 0..<4 { add() }
-            for await (index, track) in group {
-                if let track { answers[index] = track }
-                add()
-            }
-            return answers
+    /// Each song as the relay on `serverID` plays it: from that server's services where Play
+    /// From puts them first and they have it, otherwise that server's own copy. Nil for a song
+    /// it can't play. Looked up a few at a time; a song not answered within `limit` plays
+    /// from that server's copy, or is left out when there's none.
+    func relayEntries(for songs: [HistorySong], on serverID: String, within limit: Duration = queueLookup) async -> [RelayEntry?] {
+        let matches = serviceMatches
+        let plans = relayPlans(for: songs, on: serverID)
+        let lookups = plans.map { (title: $0.song.title, artist: $0.song.artistName, streamers: $0.streamers) }
+        let found: [Int: TracksideCatalogTrack] = await Self.within(limit) {
+            await matches.firstMatches(lookups)
+        } ?? [:]
+        return plans.enumerated().map { index, plan in
+            found[index].map(RelayEntry.init) ?? plan.own
         }
     }
 
@@ -157,6 +147,7 @@ private enum ServiceLookup {
             return try await client.searchCatalog(query, types: [.track], services: [streamer.serviceID], limit: 8).tracks
         }
         shared = made
+        Task { await made.prepare() }
         return made
     }
 }
