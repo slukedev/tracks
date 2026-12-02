@@ -333,13 +333,11 @@ struct ServerEndpointsTests {
         addresses.clock.advance(by: .seconds(1))
         #expect(endpoints.mediaBaseURL() == Self.lan.url)
         while addresses.askedCount < 2 { await Task.yield() }
+        // Joins the race the media address started, so its proof is in before time moves.
+        #expect(await endpoints.race()?.url == Self.lan.url)
+        // Past the first proof's lifetime, inside the new one's.
         addresses.clock.advance(by: .seconds(15))
-        var reproved = false
-        for _ in 0..<10_000 where !reproved {
-            reproved = endpoints.mediaBaseURL() == Self.lan.url
-            if !reproved { await Task.yield() }
-        }
-        #expect(reproved)
+        #expect(endpoints.mediaBaseURL() == Self.lan.url)
     }
 
     @Test("a failed proof stops the media address, and media waits on another race only after a while")

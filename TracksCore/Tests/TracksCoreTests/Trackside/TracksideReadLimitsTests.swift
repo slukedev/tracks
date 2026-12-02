@@ -108,3 +108,33 @@ struct TracksideReadLimitsTests {
 private final class TaskBox: @unchecked Sendable {
     var task: URLSessionTask?
 }
+
+/// Which requests a network change stops: only those asking with the media token in clear.
+@Suite("Media token exposure on a network change")
+struct MediaTokenExposureTests {
+    @Test("a network change stops plain HTTP requests with the media token, and leaves the rest", arguments: [
+        ("http://192.168.1.20:4747/api/v1/songs/s1/download?mt=eyJ1Ijoi", true),
+        ("HTTP://nas.local:4747/api/v1/relay/r1/3/index.m3u8?mt=eyJ1Ijoi", true),
+        ("http://100.64.0.7:4747/api/v1/songs/s1/stream?format=aac&mt=eyJ1Ijoi", true),
+        ("https://tracks.example.com/api/v1/songs/s1/download?mt=eyJ1Ijoi", false),
+        ("https://192.168.1.20:4747/api/v1/songs/s1/stream?mt=eyJ1Ijoi", false),
+        ("http://192.168.1.20:4040/rest/download?id=s1&t=abc&s=salt", false),
+        ("http://192.168.1.20:4747/api/v1/songs/s1/download", false),
+        ("file:///var/mobile/Downloads/s1.m4a", false),
+    ])
+    func decision(address: String, stops: Bool) {
+        #expect(MediaTokenExposure.stopsOnNetworkChange(URL(string: address)) == stops)
+    }
+
+    @Test("of a mix of downloads and player items, only the exposed ones are picked")
+    func picksExposed() {
+        let requests: [(key: String, url: URL?)] = [
+            ("lan-download", URL(string: "http://192.168.1.20:4747/api/v1/songs/a/download?mt=x")),
+            ("remote-download", URL(string: "https://tracks.example.com/api/v1/songs/b/download?mt=x")),
+            ("subsonic", URL(string: "http://192.168.1.20:4040/rest/stream?id=c&t=abc&s=salt")),
+            ("no-request", nil),
+            ("lan-stream", URL(string: "http://nas.local:4747/api/v1/songs/d/stream?mt=x")),
+        ]
+        #expect(MediaTokenExposure.toStop(requests) == ["lan-download", "lan-stream"])
+    }
+}

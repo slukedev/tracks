@@ -126,8 +126,19 @@ final class YourMusic {
         network.onChange = { [weak self] in
             guard let self else { return }
             forgetUnavailable()
+            // Before anything is proven again: nothing stored keeps asking with the token.
+            downloads.networkChanged()
+            for follower in networkFollowers.values { follower() }
             Task { await self.servers.networkChanged() }
         }
+    }
+
+    @ObservationIgnored private var networkFollowers: [ObjectIdentifier: @MainActor () -> Void] = [:]
+
+    /// Calls `changed` whenever the network changes, for as long as `owner` is around to want
+    /// it. A player stops whatever it has loaded with the media token over plain HTTP.
+    func followNetwork(_ owner: AnyObject, _ changed: @escaping @MainActor () -> Void) {
+        networkFollowers[ObjectIdentifier(owner)] = changed
     }
 
     /// The files on this iPhone.

@@ -91,6 +91,7 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
         self.capture = capture
         super.init()
         follow(player)
+        music.followNetwork(self) { [weak self] in self?.networkChanged() }
         let center = NotificationCenter.default
         notifications.append(center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: nil) { [weak self] note in
             let item = (note.object as AnyObject?).map(ObjectIdentifier.init)
@@ -546,6 +547,23 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
             open(path)
         case .end(let reason):
             sessionEnded(reason)
+        }
+    }
+
+    /// The network changed: a relay playlist loaded over plain HTTP with the media token stops
+    /// asking that address. Playing, it's opened again through an address proven on the new
+    /// network; paused, it's let go, and opened afresh on play.
+    private func networkChanged() {
+        guard let item = player.currentItem,
+              MediaTokenExposure.stopsOnNetworkChange((item.asset as? AVURLAsset)?.url)
+        else { return }
+        // Stopped at once, not once the new address is proven: it'd go on asking meanwhile.
+        opening?.cancel()
+        player.replaceCurrentItem(with: nil)
+        if isMeantToPlay, case .open(let path) = follower.reopen() {
+            open(path)
+        } else {
+            follower.paused()
         }
     }
 

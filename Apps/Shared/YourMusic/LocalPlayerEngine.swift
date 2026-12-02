@@ -98,6 +98,7 @@ final class LocalPlayerEngine: NSObject, PlayerEngine {
         self.capture = capture
         super.init()
         music.onSongsArrived = { [weak self] in self?.songsArrived($0) }
+        music.followNetwork(self) { [weak self] in self?.networkChanged() }
         follow(player)
         let center = NotificationCenter.default
         notifications.append(center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: nil) { [weak self] note in
@@ -710,6 +711,26 @@ final class LocalPlayerEngine: NSObject, PlayerEngine {
         recovering?.task.cancel()
         recovering = nil
         resumeObservation = nil
+    }
+
+    /// The network changed: a song streaming with the media token over plain HTTP stops asking
+    /// that address. The current one is decided again, through an address proven on the new
+    /// network, from where it got to; one queued next is dropped and queued again.
+    private func networkChanged() {
+        let items = player.items()
+        let exposed = Set(MediaTokenExposure.toStop(items.map { (key: ObjectIdentifier($0), url: ($0.asset as? AVURLAsset)?.url) }))
+        guard !exposed.isEmpty, entries.indices.contains(index) else { return }
+        if let current = player.currentItem, exposed.contains(ObjectIdentifier(current)) {
+            stopRecovering()
+            reload(from: current.currentTime())
+            return
+        }
+        for item in items where exposed.contains(ObjectIdentifier(item)) {
+            player.remove(item)
+            itemEntries[ObjectIdentifier(item)] = nil
+            itemObservations[ObjectIdentifier(item)] = nil
+        }
+        refreshNext()
     }
 
     /// Loads the current song again and carries on from `time`, playing if it's meant to be.

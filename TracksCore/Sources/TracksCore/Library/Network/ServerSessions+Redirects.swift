@@ -21,3 +21,19 @@ extension ServerSessions {
         return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "mt" } ?? false
     }
 }
+
+/// What has to stop when the network changes: anything already asking with the media token
+/// over plain HTTP. A stored address would otherwise carry the token, in clear, to whoever
+/// answers at it on the next network. Over https the certificate checks or the server's pin
+/// still hold it to the server, so it carries on.
+public enum MediaTokenExposure {
+    /// Whether a request to this address must stop on a network change.
+    public static func stopsOnNetworkChange(_ url: URL?) -> Bool {
+        url?.scheme?.lowercased() == "http" && ServerSessions.carriesMediaToken(url)
+    }
+
+    /// Of these requests, keyed by anything, the ones to stop.
+    public static func toStop<Key>(_ requests: [(key: Key, url: URL?)]) -> [Key] {
+        requests.filter { stopsOnNetworkChange($0.url) }.map(\.key)
+    }
+}

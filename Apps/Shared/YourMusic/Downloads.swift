@@ -218,6 +218,48 @@ final class Downloads {
         start(notStarted.values.map(\.track))
     }
 
+    /// The network changed: a Trackside download asking over plain HTTP with the media token,
+    /// waiting for connectivity say, is stopped with what it got so far and asked for again
+    /// through an address proven on the new network. Its partial data is used only when that's
+    /// the same address (``start(claimed:)``).
+    func networkChanged() {
+        session.getAllTasks { [weak self] tasks in
+            let found = tasks.compactMap { task -> (key: URLSessionTask, url: URL?)? in
+                guard task.state == .running || task.state == .suspended else { return nil }
+                return (task, task.currentRequest?.url ?? task.originalRequest?.url)
+            }
+            let exposed = MediaTokenExposure.toStop(found)
+            guard !exposed.isEmpty else { return }
+            Task { @MainActor in self?.askAgain(exposed) }
+        }
+    }
+
+    private func askAgain(_ tasks: [URLSessionTask]) {
+        for task in tasks {
+            guard let download = task as? URLSessionDownloadTask,
+                  let (trackID, attempt) = Self.parse(task.taskDescription),
+                  let current = pending[trackID], current.attempt == attempt
+            else {
+                task.cancel()
+                continue
+            }
+            // Its own word, a cancel, is ignored: it's asked for again here instead.
+            stoppedAttempts.insert(attempt)
+            let from = task.currentRequest?.url ?? task.originalRequest?.url
+            // What start(claimed:) compares against, not the rate Trackside was asked for.
+            let bitRate = StreamQuality.download.maxBitRate
+            download.cancel { [weak self] resumeData in
+                Task { @MainActor in
+                    guard let self, self.pending[trackID]?.attempt == attempt else { return }
+                    if let resumeData { self.resumable[trackID] = (resumeData, bitRate, from) }
+                    self.pending[trackID] = nil
+                    Self.save(self.pending, to: Self.pendingURL)
+                    await self.start(claimed: [current.track])
+                }
+            }
+        }
+    }
+
     /// Stops a download under way.
     func cancel(_ trackIDs: Set<String>) {
         // Only these attempts: a download of the same song started again right after is left alone.
