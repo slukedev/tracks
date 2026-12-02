@@ -1464,6 +1464,7 @@ final class MusicServers {
         servers = [server]
         status[server.id] = .online
         catalogs[server.id] = tracks
+        streaming.attach(serverID: server.id, name: server.name, service: DemoStreaming(), features: DemoStreaming.features)
     }
     #endif
 }

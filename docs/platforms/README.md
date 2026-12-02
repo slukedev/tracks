@@ -168,8 +168,15 @@ As of November 2026, on `feat/android-m3-expressive`.
 | Merge playlists with Apple Music | Yes | Yes | n/a | Platform |
 | Suggestions checked against what you have | Yes | Yes | Yes | Engine on Android (`tracks-catalog` matching and ranking), Apple in Swift (`ServerSongMatcher`) |
 | Lidarr | Yes | Yes | Yes | Engine on Android (`tracks-catalog`), Apple in Swift (`LidarrClient`) |
-| Music services through Trackside (Spotify, Tidal and others): search, pages, saved library | Yes | Yes | No | Platform (wire in Trackside) |
-| Play a music service here through Trackside's relay, lossless or cellular tier | Yes | Yes | No | Platform (wire in Trackside) |
+| Music services through Trackside (Spotify, Tidal and others): search, pages, saved library | Yes | Yes | Yes | Platform (wire in Trackside) |
+| Play a music service here through Trackside's relay, lossless or cellular tier | Yes | Yes | Yes | Platform (wire in Trackside) |
+| Music services in Play From, matched by name and kept | Yes | Yes | Yes | Platform |
+| Tracks Radio through the relay when a service comes first | Yes | Yes | Yes | Platform |
+| Recommendations from music services on Play | Yes | Yes | Yes | Platform (wire in Trackside) |
+| A service not shared with Trackside's user says so | Yes | Yes | Yes | Platform |
+| No Get for songs a music service plays first | Yes | Yes | Yes | Platform |
+| Search in the car covers music services and the source filter | Yes (CarPlay) | n/a | No (Android Auto browses only) | Platform |
+| A chosen Trackside speaker keeps every play until let go | Yes | Yes | Yes | Platform |
 | Tell the server about plays | Yes | Yes | No | Candidate |
 
 ### Scrobbling and Last.fm

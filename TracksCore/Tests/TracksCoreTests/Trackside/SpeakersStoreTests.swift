@@ -295,4 +295,27 @@ struct SpeakersStoreTests {
         #expect(store.speaker(kitchen)?.isPlaying == true)
         await until { service.calls.contains(.speaker("o1")) }
     }
+
+    @Test("a refusal the music system explains says why, naming the service and where it plays", arguments: [
+        ("service_busy", "Living Room", "Spotify is playing on Living Room."),
+        ("service_busy", nil, "Spotify is playing somewhere else."),
+        ("speaker_not_allowed", nil, "Music Assistant doesn't let your server use Kitchen."),
+        ("invalid_command", nil, "Kitchen can't do that right now."),
+        ("queue_empty", nil, "Nothing is queued on Kitchen."),
+        ("service_signed_out", nil, "Sign in to Spotify again on your server."),
+        ("a_reason_from_later", nil, "Kitchen didn't respond."),
+    ] as [(String, String?, String)])
+    func refusalReasons(reason: String, holder: String?, words: String) {
+        let failure = SpeakerBoard.Failure(speakerID: "o1", control: .transport, purpose: .command, code: "command_failed",
+                                           problem: .init(code: "command_failed", reason: reason, serviceID: "sp", holderName: holder))
+        let problem = SpeakerProblem(address: kitchen, speakerName: "Kitchen", reason: SpeakerProblem.reason(of: failure) { $0 == "sp" ? "Spotify" : nil })
+        #expect(problem.message == words)
+    }
+
+    @Test("a service the speaker's server doesn't name is still said plainly")
+    func unnamedService() {
+        let failure = SpeakerBoard.Failure(speakerID: "o1", control: .transport, purpose: .command, code: "command_failed",
+                                           problem: .init(code: "command_failed", reason: "service_busy", serviceID: "gone"))
+        #expect(SpeakerProblem(address: kitchen, speakerName: "Kitchen", reason: SpeakerProblem.reason(of: failure) { _ in nil }).message == "That service is playing somewhere else.")
+    }
 }

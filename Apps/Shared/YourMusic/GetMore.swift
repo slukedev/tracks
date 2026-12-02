@@ -415,9 +415,15 @@ final class GetMore {
         UnownedSong.getRoute(for: track, serverGetsSongs: track.serverID.map(music.servers.getsSongs) ?? false)
     }
 
-    /// Whether Get shows for a song: not for one a Trackside server can't get.
+    /// Whether a song you don't have plays from a music service before anything else in Play
+    /// From: then it's the service's to keep, and the server isn't asked to get it. Set by the app.
+    @ObservationIgnored var streamsFromService: ((LocalTrack) -> Bool)?
+
+    /// Whether Get shows for a song: not for one a Trackside server can't get, nor one a music
+    /// service plays first.
     func offersGet(_ track: LocalTrack) -> Bool {
-        route(for: track) != .unavailable
+        if streamsFromService?(track) == true { return false }
+        return route(for: track) != .unavailable
     }
 
     /// Gets a song a server found for you: the server keeps it, fetching the file, or a

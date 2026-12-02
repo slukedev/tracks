@@ -54,7 +54,7 @@ struct MusicSearchResults: View {
                 }
                 // The music services on your servers, after Apple Music's own: never Apple
                 // Music again through a server.
-                if !isBlank, scope == .appleMusic, !model.isShowingSampleData {
+                if !isBlank, scope == .appleMusic {
                     CatalogSearchSection(
                         query: query,
                         listedKeys: Set(results.songs.map { SongIdentity.key(title: $0.title, artistName: $0.artistName) }),
@@ -229,7 +229,7 @@ struct MusicSearchResults: View {
 
     @ViewBuilder
     private var overlay: some View {
-        if model.isShowingSampleData, !isBlank {
+        if model.isShowingSampleData, !isBlank, !model.streaming.hasServices {
             ContentUnavailableView {
                 Label("Not Available with Sample Data", systemImage: "music.note")
             } description: {

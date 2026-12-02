@@ -29,6 +29,12 @@ struct TracksideCatalogTests {
 
         let change = try fixture(TracksideCatalogServicesChange.self, "catalog-services-event.json")
         #expect(change.state == .ok)
+
+        // Set up on the server but hidden from its user: neither signed in nor searchable.
+        let hidden = try #require(try fixture(TracksideCatalogServiceList.self, "catalog-services-not-shared.json").services.first)
+        #expect(hidden.account.state == .notShared)
+        #expect(!hidden.isSignedIn)
+        #expect(!hidden.isSearchable)
     }
 
     @Test("a search reads every section, which services answered, and that one didn't in time")

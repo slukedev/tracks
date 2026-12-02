@@ -414,6 +414,7 @@ struct TracksideFixtureTests {
         if has("command_id"), has("outcome") { return read(TracksideSpeakerCommandOutcome.self) }
         if has("error") { return read(TracksideErrorEnvelope.self) }
         if has("generation"), has("speaker_id") { return read(TracksideRelaySession.self) }
+        if has("shelves") { return read(TracksideCatalogRecommendations.self) }
         if has("services"), has("complete") { return read(TracksideCatalogSearch.self) }
         if fields["services"] is [Any], has("state") { return read(TracksideCatalogServiceList.self) }
         if has("catalog") { return read(TracksideSearchResults.self) { $0.songs?.items ?? [] } }

@@ -30,6 +30,11 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
     /// Next and Previous from the lock screen, CarPlay or headphones, set by the player.
     var onRemoteNext: (() -> Void)?
     var onRemotePrevious: (() -> Void)?
+    /// Songs by name as the relay on a server plays them, nil for one it can't: set by the
+    /// app, so Tracks Radio's picks and songs from the history join a relay's queue.
+    var entriesFor: ((_ songs: [HistorySong], _ serverID: String) async -> [RelayEntry?])?
+    /// Whether a live mix's song can play on this relay now.
+    var playsNow: ((_ song: MixSong, _ serverID: String) -> Bool)?
 
     private(set) var status: PlayerStatus = .stopped
     private(set) var isShuffled = false
@@ -50,6 +55,10 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
     /// The server whose relay this is, while there's a queue.
     private(set) var serverID: String?
     private var session: TracksideRelaySession?
+    /// Opens sessions one start at a time, so a second tap never makes a second relay.
+    private let opener = RelayOpener()
+    /// Playlists the player has played audio from: begun, so a failure there is a real one.
+    private var heardAudio = Set<String>()
     private var follower = RelayStreamFollower()
     private var entries: [Entry] = []
     private var index = 0
@@ -298,17 +307,13 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
                     guard asked == starts else { throw CancellationError() }
                     accept(command)
                 } else {
-                    let started = try await startRelay(client, play: request)
-                    guard asked == starts else { throw CancellationError() }
-                    adopt(started)
+                    try await startPlaying(client, serverID: queue.serverID, request: request, asked: asked)
                 }
             } catch TracksideError.conflict(let reason) where reason == "relay_ended" {
                 // Ended under us: once more, on a new one.
                 guard asked == starts else { throw CancellationError() }
                 session = nil
-                let started = try await startRelay(client, play: request)
-                guard asked == starts else { throw CancellationError() }
-                adopt(started)
+                try await startPlaying(client, serverID: queue.serverID, request: request, asked: asked)
             }
             // The speaker as it plays it, and the queue as the services expanded it.
             catchUp()
@@ -321,6 +326,22 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
             publish()
             throw PlayerProblem.failed(Self.words(for: error), title: Self.title(for: error))
         }
+    }
+
+    /// Opens the session with `request` playing. A start already on its way is waited for,
+    /// and `request` sent after it when that start carried another queue. The session is this
+    /// device's either way, so it's kept even when a newer tap took over meanwhile.
+    private func startPlaying(_ client: TracksideClient, serverID: String, request: TracksideSpeakerPlayRequest, asked: Int) async throws {
+        let opened = try await opener.open(serverID: serverID, play: request) { [weak self] play in
+            guard let self else { throw CancellationError() }
+            return try await self.startRelay(client, play: play)
+        }
+        if self.serverID == serverID { adopt(opened.session) }
+        guard asked == starts else { throw CancellationError() }
+        guard !opened.played else { return }
+        let command = try await client.play(on: opened.session.speakerID, request, key: UUID().uuidString)
+        guard asked == starts else { throw CancellationError() }
+        accept(command)
     }
 
     /// Starts the relay at this network's tier, or lossless where the server can't make the
@@ -338,8 +359,18 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
         TracksideSpeakerPlayRequest(items: queue.map(\.item), mode: .replace, startIndex: start, position: position, shuffle: false, repeatMode: Self.wire(repeatMode), context: context)
     }
 
+    func canPlayNow(_ song: MixSong) -> Bool {
+        guard let serverID, let playsNow else { return false }
+        return playsNow(song, serverID)
+    }
+
     func enqueue(_ request: PlayRequest, next: Bool) async throws {
-        guard let queue = relayQueue(for: request) else {
+        var resolved: RelayQueue?
+        if case .history(let songs, _) = request, let serverID, let entriesFor {
+            let entries = await entriesFor(songs, serverID).compactMap(\.self)
+            if !entries.isEmpty { resolved = RelayQueue(serverID: serverID, entries: entries) }
+        }
+        guard let queue = resolved ?? relayQueue(for: request) else {
             throw PlayerProblem.failed(String(localized: "Only your server's songs and its music services' can join this queue."), title: String(localized: "Can't Add These Songs"))
         }
         guard let client, let session, !session.hasEnded, !entries.isEmpty else {
@@ -580,23 +611,21 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
     }
 
     /// The playlist failed or ran out, gone from the server, or the network moved: the
-    /// session is read again and the newest playlist opened, a few times at most for one
-    /// generation.
+    /// session is read again and the newest playlist opened. A playlist still waiting for its
+    /// first audio is given about 30 seconds, as the music service may be slow to start; one
+    /// that has played gives up after a few tries.
     private func recover(after delay: Duration) {
         guard recovering == nil, let session else { return }
         let generation = follower.generation
         let tries = recoveries.generation == generation ? recoveries.tries : 0
-        guard tries < 4 else {
-            isMeantToPlay = false
-            status = .paused
-            onNotice?(String(localized: "Couldn't Keep Playing"))
-            onChange?()
-            publish()
+        let hasPlayedAudio = follower.opened.map(heardAudio.contains) ?? false
+        guard let wait = RelayFirstAudio.delay(try: tries, hasPlayedAudio: hasPlayedAudio) else {
+            giveUp(on: session, hasPlayedAudio: hasPlayedAudio)
             return
         }
         recoveries = (generation, tries + 1)
         recovering = Task { [weak self] in
-            try? await Task.sleep(for: delay * (tries + 1))
+            try? await Task.sleep(for: max(delay, wait))
             guard let self, !Task.isCancelled else { return }
             defer { self.recovering = nil }
             do {
@@ -613,6 +642,26 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
             } catch {
                 // Out of reach for now: tried again from the next failure or the next return.
             }
+        }
+    }
+
+    /// No audio came, or the stream kept failing: paused, saying where it stopped. With no
+    /// audio at all, the session says whether Music Assistant never joined or sent nothing.
+    private func giveUp(on session: TracksideRelaySession, hasPlayedAudio: Bool) {
+        isMeantToPlay = false
+        unduck()
+        status = .paused
+        onChange?()
+        publish()
+        guard !hasPlayedAudio, let client else {
+            onNotice?(String(localized: "Couldn't Keep Playing"))
+            return
+        }
+        let asked = starts
+        Task { [weak self] in
+            let fresh = try? await client.relaySession(id: session.id)
+            guard let self, asked == self.starts else { return }
+            self.onNotice?(RelayFirstAudio.stalled(fresh?.state) ?? String(localized: "Your server didn't start the music. Try again."))
         }
     }
 
@@ -672,6 +721,7 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
     /// This device's server is gone: removed, paired again or its key refused.
     func serverLost(_ serverID: String) {
         guard serverID == self.serverID else { return }
+        opener.reset()
         sessionEnded(.revoked)
         entries = []
         index = 0
@@ -801,6 +851,10 @@ final class RelayPlayerEngine: NSObject, PlayerEngine {
         case .playing:
             next = .playing
             unduck()
+            if let opened = follower.opened {
+                heardAudio.insert(opened)
+                if heardAudio.count > 32 { heardAudio.remove(heardAudio.first!) }
+            }
             // The stream has caught up with what was asked: its own position from here.
             if let shown, shown.until != .distantFuture { self.shown = (shown.time, shown.at, Date.now.addingTimeInterval(0.5)) }
         case .waitingToPlayAtSpecifiedRate:

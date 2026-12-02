@@ -229,6 +229,13 @@ final class PlayerModel {
 
     // MARK: - Playing
 
+    /// The queue through a server's relay, when Play From puts a music service first and it
+    /// has the song asked for. Nil plays the request as it is.
+    @ObservationIgnored var playFromService: ((PlayRequest, PlayContext) async -> PlayRequest?)?
+
+    /// Takes a new queue to the chosen speaker instead of playing it here: true when it went there.
+    @ObservationIgnored var playOnChosenSpeaker: ((PlayRequest, PlayContext, Bool) async -> Bool)?
+
     /// Replaces the queue and plays.
     ///
     /// Requests can overlap (a lookup can take a while), so each carries a number and only the
@@ -240,6 +247,9 @@ final class PlayerModel {
     /// ``play(_:from:shuffled:)``, returning once the player has started or failed: for Siri
     /// and Shortcuts, which mustn't finish before the music does start.
     func start(_ request: PlayRequest, from context: PlayContext, shuffled: Bool = false) async {
+        var request = request
+        if let playFromService, let relayed = await playFromService(request, context) { request = relayed }
+        if let playOnChosenSpeaker, await playOnChosenSpeaker(request, context, shuffled) { return }
         takeOverIfSwitched()
         if let mixed = mixing?(request) {
             // Its songs play best from more than one source: one queue across them.

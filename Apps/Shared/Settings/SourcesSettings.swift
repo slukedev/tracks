@@ -15,11 +15,15 @@ struct PlayFromSection: View {
         if places.count > 1 {
             Section {
                 ForEach(places, id: \.self) { place in
-                    Label {
-                        Text(verbatim: name(of: place))
-                            .lineLimit(1)
-                    } icon: {
-                        icon(for: place)
+                    if case .service(let kind) = place, let service = services.first(where: { $0.kind == kind }) {
+                        ServicePlaceRow(service: service)
+                    } else {
+                        Label {
+                            Text(verbatim: name(of: place))
+                                .lineLimit(1)
+                        } icon: {
+                            icon(for: place)
+                        }
                     }
                 }
                 .onMove { from, to in
@@ -35,6 +39,9 @@ struct PlayFromSection: View {
 
     private var order: PlayFromOrder { PlayFromOrder(rawValue: stored) }
 
+    /// The music services your servers play here, one row a kind.
+    private var services: [ServicePlace] { model.streaming.servicePlaces }
+
     /// The places that can hold a copy on this device now, servers in the order they were added.
     private var visiblePlaces: [PlayFromPlace] {
         let added = model.sourceEntries.filter(\.canPlay).map(\.id)
@@ -43,9 +50,10 @@ struct PlayFromSection: View {
             switch place {
             case .downloads: !servers.isEmpty
             case .source(let source): added.contains(source)
+            case .service: false
             }
         }
-        return order.arranged(others + servers)
+        return order.arranged(others + servers + services.map(\.place))
     }
 
     private func save(_ moved: [PlayFromPlace]) {
@@ -57,6 +65,8 @@ struct PlayFromSection: View {
         case .downloads: String(localized: "Downloads")
         case .source(let source):
             model.sourceEntries.first { $0.id == source }?.name ?? String(localized: "Server")
+        case .service(let kind):
+            services.first { $0.kind == kind }?.name ?? kind
         }
     }
 
@@ -67,7 +77,59 @@ struct PlayFromSection: View {
             SettingsIconTile(systemImage: "arrow.down.circle.fill", color: .green)
         case .source(let source):
             SettingsIconTile(systemImage: SourceWords.symbol(for: source), color: SourceWords.tint(for: source))
+        case .service(let kind):
+            ServiceIconTile(logoKey: kind)
         }
+    }
+}
+
+/// A music service in Play From: its name, and while it can't play here, why and what to do.
+private struct ServicePlaceRow: View {
+    let service: ServicePlace
+
+    var body: some View {
+        Label {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: service.name)
+                        .lineLimit(1)
+                    if let help = service.standing.help(service.name) {
+                        Text(help)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                if let word = service.standing.word {
+                    Text(word)
+                        .foregroundStyle(asksForAction ? AnyShapeStyle(.ink(.orange)) : AnyShapeStyle(.secondary))
+                }
+            }
+        } icon: {
+            ServiceIconTile(logoKey: service.logoKey ?? service.kind)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var asksForAction: Bool {
+        service.standing == .signedOut || service.standing == .notShared
+    }
+}
+
+/// A service's glyph on a settings tile, the size of the other sources' tiles.
+struct ServiceIconTile: View {
+    let logoKey: String
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+    private var side: CGFloat { 28 * min(scale, 2) }
+
+    var body: some View {
+        ServiceGlyph(logoKey: logoKey, side: side * 0.55)
+            .font(.system(size: side * 0.5, weight: .medium))
+            .foregroundStyle(.white)
+            .frame(width: side, height: side)
+            .background(Color.gray.gradient, in: .rect(cornerRadius: side * 0.28, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 

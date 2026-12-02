@@ -116,6 +116,12 @@ final class AppModel {
     var relayEngine: RelayPlayerEngine {
         if let relayEngineStorage { return relayEngineStorage }
         let engine = RelayPlayerEngine(music: yourMusic, capture: .yourMusic)
+        engine.entriesFor = { [weak self] songs, serverID in
+            await self?.relayEntries(for: songs, on: serverID) ?? []
+        }
+        engine.playsNow = { [weak self] song, serverID in
+            self?.relayPlays(song, on: serverID) ?? false
+        }
         relayEngineStorage = engine
         return engine
     }
@@ -252,6 +258,13 @@ final class AppModel {
                 if !choosingCopy, let relay = self.relayEngineStorage, self.player.playsThroughRelay, relay.takes(request) { return relay }
                 return self.routedSource(for: request, choosingCopy: choosingCopy).map { self.engine(for: $0) }
             }
+            yourMusic.getMore.streamsFromService = { [weak self] track in
+                guard let self, !self.yourMusic.isInYourMusic(track) else { return false }
+                return self.playsFromService(title: track.title, artist: track.artist)
+            }
+            player.playFromService = { [weak self] request, context in
+                await self?.serviceQueue(for: request, context: context)
+            }
             player.carryIntoRelay = { [weak self] request, next in
                 await self?.carryIntoRelay(request, next: next) ?? false
             }
@@ -297,8 +310,9 @@ final class AppModel {
         nearby.onTakeOver = { [weak self] state, device in
             Task { _ = await self?.play(state, from: device) }
         }
-        yourMusic.servers.speakers.onCastFailed = { [weak self] address in
-            self?.castFailed(on: address)
+        connectSpeakers()
+        yourMusic.servers.speakers.serviceName = { [weak self] serverID, serviceID in
+            self?.streaming.services[serverID]?.first { $0.id == serviceID }?.name
         }
         // Sample data never shows, or forgets, the devices this one really knows.
         if isDemoLaunch { nearby.keepToThisRun() }
@@ -341,10 +355,10 @@ final class AppModel {
     func tellNearby() {
         nearby.publish(nearbyState ?? NearbyState())
         updateHandoff()
-        // Music started here: the player is this device's again.
+        // Music started here: the player is this device's again, or it moves to the chosen speaker.
         if player.isPlaying {
             controlledDeviceID = nil
-            controlledSpeaker = nil
+            musicStartedHere()
         }
     }
 
@@ -423,12 +437,18 @@ final class AppModel {
 
     /// The speaker the main player is showing and controlling, while the music is on one of
     /// your servers' speakers. One or the other of this and ``controlledDeviceID``, never both.
+    /// It's the chosen speaker too, which gets everything played after it: see ``SpeakerChoice``.
     var controlledSpeaker: SpeakerAddress? {
-        didSet { if controlledSpeaker != nil { controlledDeviceID = nil } }
+        didSet {
+            if controlledSpeaker != nil { controlledDeviceID = nil }
+            speakerChosen()
+        }
     }
 
     /// Whether a queue that went to a speaker should carry on here if it doesn't start there.
     @ObservationIgnored var resumesAfterFailedCast: SpeakerAddress?
+    /// The chosen speaker's idle clock, and plays on their way there.
+    @ObservationIgnored var speakerRouting = SpeakerRouting()
 
     private(set) var arrivingFrom: String?
 

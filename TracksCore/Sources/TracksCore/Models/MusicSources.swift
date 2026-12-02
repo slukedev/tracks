@@ -86,15 +86,27 @@ public enum PlayFromPlace: Hashable, Sendable, RawRepresentable {
     /// A server's song kept on this device.
     case downloads
     case source(SourceID)
+    /// A music service your servers play through their relay, by its kind ("spotify"): one
+    /// place however many servers have it.
+    case service(String)
+
+    private static let servicePrefix = "service:"
 
     public init(rawValue: String) {
-        self = rawValue == "downloads" ? .downloads : .source(SourceID(rawValue: rawValue))
+        if rawValue == "downloads" {
+            self = .downloads
+        } else if rawValue.hasPrefix(Self.servicePrefix), rawValue.count > Self.servicePrefix.count {
+            self = .service(String(rawValue.dropFirst(Self.servicePrefix.count)))
+        } else {
+            self = .source(SourceID(rawValue: rawValue))
+        }
     }
 
     public var rawValue: String {
         switch self {
         case .downloads: "downloads"
         case .source(let source): source.rawValue
+        case .service(let kind): Self.servicePrefix + kind
         }
     }
 }
