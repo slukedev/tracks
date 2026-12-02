@@ -126,25 +126,12 @@ private struct Dashboard: View {
     /// For the section titles, which select the matching Top Charts row rather than pushing a second
     /// copy of the list and leaving the sidebar on Summary.
     @Environment(AppModel.self) private var model
-    @Environment(\.openPlayRoute) private var openPlayRoute
     /// Three albums to a row, or four once the card is wide enough to keep them a good size.
     @State private var albumColumns = SummaryMemory.albumColumns
     /// The dashboard's width, which picks each row's arrangement. Measured rather than left to
     /// `ViewThatFits`, which would build and measure both arrangements on every layout. Kept as
     /// the arrangements alone, so a resize redraws the dashboard only when one changes.
     @State private var room = SummaryMemory.room
-
-    nonisolated struct Room: Equatable {
-        let isWide: Bool
-        let pairsCharts: Bool
-        let pairsRhythm: Bool
-
-        init(width: CGFloat) {
-            isWide = width >= 836
-            pairsCharts = width >= 856
-            pairsRhythm = width >= 760
-        }
-    }
 
     var body: some View {
         // Lazy, so a click on Summary builds only the sections in the window, not every chart
@@ -167,138 +154,18 @@ private struct Dashboard: View {
                 }
             }
 
-            highlights
-
-            if !summary.topArtists.isEmpty {
-                SummarySection("Top Artists", action: { model.sidebarSelection = SidebarItem(chart: .artists) }) {
-                    TopArtistsShelf(artists: summary.topArtists, artworkSize: 110)
-                }
-                .id("artists")
-            }
-
-            if room.pairsCharts {
-                HStack(alignment: .top, spacing: Design.Card.spacing) {
-                    songs.frame(minWidth: 420)
-                    albums.frame(minWidth: 420)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: Design.Card.sectionSpacing) {
-                    songs
-                    albums
-                }
-            }
-
-            NewFavoritesSection(summary: summary, limit: 6)
-            GenresSection(summary: summary)
-
-            SummarySection("Listening Rhythm") {
-                VStack(spacing: Design.Card.spacing) {
-                    let rhythm = room.pairsRhythm
-                        ? AnyLayout(HStackLayout(alignment: .top, spacing: Design.Card.spacing))
-                        : AnyLayout(VStackLayout(spacing: Design.Card.spacing))
-                    rhythm {
-                        Card { ListeningClockCard(hourly: summary.hourly) }
-                            .frame(width: room.pairsRhythm ? 320 : nil)
-                        weekCard
-                    }
-                    RhythmDetailsRow(summary: summary)
-                }
-            }
-            .id("rhythm")
-
-            TrendsSection(summary: summary)
-            VarietySection(summary: summary)
-            RecordsSection(summary: summary, columns: 3)
-
-            Text("Listening time is estimated from when each song started.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
+            SummarySections(
+                summary: summary,
+                showChart: { model.sidebarSelection = SidebarItem(chart: $0) },
+                room: room,
+                albumColumns: $albumColumns
+            )
         }
-        .onGeometryChange(for: Room.self) { Room(width: $0.size.width) } action: {
+        .onGeometryChange(for: SummaryRoom.self) { SummaryRoom(width: $0.size.width) } action: {
             room = $0
             SummaryMemory.room = $0
         }
-    }
-
-    /// Up to six highlights, in two panels side by side once there are four or more.
-    @ViewBuilder
-    private var highlights: some View {
-        let shown = Array(summary.summaryHighlights.prefix(6))
-        if !shown.isEmpty {
-            let hasMore = summary.insights.count > shown.count
-            SummarySection("Highlights", action: hasMore ? { openPlayRoute(.stats(.highlights(summary.range, periodOffset: summary.periodOffset))) } : nil) {
-                if shown.count >= 4 {
-                    let half = (shown.count + 1) / 2
-                    CardPair {
-                        HighlightsCard(insights: Array(shown.prefix(half)))
-                        HighlightsCard(insights: Array(shown.dropFirst(half)))
-                    }
-                } else {
-                    HighlightsCard(insights: shown)
-                }
-            }
-            .id("highlights")
-        }
-    }
-
-    private var songs: some View {
-        SummarySection("Top Songs", action: { model.sidebarSelection = SidebarItem(chart: .songs) }) {
-            // Eight beside four albums across, so the two cards end together.
-            TopSongsCard(songs: summary.topSongs, limit: albumColumns == 4 ? 8 : 6)
-        }
-    }
-
-    private var albums: some View {
-        SummarySection("Top Albums", action: { model.sidebarSelection = SidebarItem(chart: .albums) }) {
-            Card {
-                // Two whole rows, three across or four in a wide window, never a row with gaps.
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: albumColumns), spacing: 14) {
-                    ForEach(summary.topAlbums.prefix(albumColumns * 2)) { album in
-                        NavigationLink(value: Route.album(album.id)) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                ArtworkView(url: album.artworkURL, seed: album.title, size: nil)
-                                    .aspectRatio(1, contentMode: .fit)
-                                Text(album.title)
-                                    .font(.subheadline.weight(.medium))
-                                    .lineLimit(1)
-                                Text(album.artistName)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .onGeometryChange(for: Int.self) { $0.size.width >= 600 ? 4 : 3 } action: {
-                    albumColumns = $0
-                    SummaryMemory.albumColumns = $0
-                }
-            }
-        }
-    }
-
-    private var weekCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 14) {
-                CardLabel(title: "Your Week", systemImage: "calendar")
-                if summary.heatMapIsInformative {
-                    // Fills the card, which is as tall as the Listening Clock beside it.
-                    HeatMapChart(cells: summary.heatMap, fillsHeight: true)
-                } else {
-                    // Fills the card, which is as tall as the Listening Clock beside it.
-                    WeekdayChart(weekdays: summary.weekdays, height: nil)
-                }
-                if let cell = summary.busiestCell {
-                    Text("Busiest around \(Format.hour(cell.hour)) on \(Calendar.current.weekdaySymbols[cell.weekday - 1])s.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                DayTypeFootnotes(summary: summary, keysWeekdayChart: !summary.heatMapIsInformative)
-            }
-        }
+        .onChange(of: albumColumns) { SummaryMemory.albumColumns = albumColumns }
     }
 }
 
@@ -343,7 +210,7 @@ private enum SummaryMemory {
     private static var last: (key: Key, summary: StatsSummary)?
     /// The dashboard's arrangement for the window's last width, so it isn't laid out for a
     /// guess first and then again.
-    static var room = Dashboard.Room(width: 1000)
+    static var room = SummaryRoom(width: 1000)
     static var albumColumns = 3
 
     /// The last summary, if it's of the same period. One a play or two behind still shows,
