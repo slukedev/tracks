@@ -49,13 +49,21 @@ struct SpeakerFullPlayer: View {
         }
         .sheet(isPresented: $showsSettings) { settings }
         // Read when it's asked for, and again as the song or its order changes under it.
-        .task(id: QueueKey(isShown: showsUpNext, item: speaker?.nowPlaying?.itemID, shuffle: speaker?.playback?.shuffle)) {
+        .task(id: QueueKey(address: address, isShown: showsUpNext, item: speaker?.nowPlaying?.itemID, shuffle: speaker?.playback?.shuffle)) {
             guard showsUpNext else { return }
+            // A skip to a song in the list shows what's left at once; anything else, as a
+            // reshuffle, shows nothing rather than an order that's gone.
+            if case .songs(let songs) = queue, let left = ConnectedQueue.remaining(songs, after: speaker?.nowPlaying?.itemID, id: \.id) {
+                queue = .songs(left)
+            } else {
+                queue = .loading
+            }
             await loadQueue()
         }
     }
 
     private struct QueueKey: Equatable {
+        let address: SpeakerAddress
         let isShown: Bool
         let item: String?
         let shuffle: Bool?

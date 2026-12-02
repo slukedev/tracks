@@ -127,16 +127,14 @@ struct RemoteFullPlayer: View {
         }
     }
 
-    /// Brings the song here. The full player stays open and goes on with it, now this device's.
+    /// Brings the song here. The full player stays open on the device's song until it arrives,
+    /// then goes on with it, now this device's; one that isn't found leaves the device in control.
     private func playHere() {
         isMoving = true
         Task {
             let moved = await model.playHere(from: device)
             isMoving = false
-            if !moved {
-                model.control(device)
-                player.confirm(String(localized: "Couldn't Find This Song Here"))
-            }
+            if !moved { player.confirm(String(localized: "Couldn't Find This Song Here")) }
         }
     }
 }
@@ -226,8 +224,12 @@ extension RemoteFullPlayer {
                     .buttonStyle(.plain)
                 }
                 Spacer()
-                ConnectedUpNextToggle(isOn: $showsUpNext)
+                // Devices from before Up Next was sent have none to show.
+                if state.upNext != nil {
+                    ConnectedUpNextToggle(isOn: $showsUpNext)
+                }
             }
+            .frame(minHeight: 44)
         }
     }
 }

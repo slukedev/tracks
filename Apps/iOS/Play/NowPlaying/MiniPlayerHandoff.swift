@@ -14,6 +14,7 @@ private struct MiniPlayerHandoff: ViewModifier {
     let coverSide: CGFloat
     @State private var handoff = PlayerHandoff.shared
     @State private var opensUnderFinger = false
+    @State private var owner = UUID()
 
     func body(content: Content) -> some View {
         content
@@ -21,18 +22,15 @@ private struct MiniPlayerHandoff: ViewModifier {
                 GeometryReader { proxy in
                     Color.clear
                         .onChange(of: coverFrame(in: proxy), initial: true) { _, frame in
-                            handoff.miniCover = frame
+                            handoff.placeMini(cover: frame, owner: owner)
                         }
                         .onChange(of: proxy.frame(in: .global), initial: true) { _, frame in
-                            handoff.miniBar = frame
+                            handoff.placeMini(bar: frame, owner: owner)
                         }
                 }
             }
             .gesture(PanGesture(onChanged: { pushUp($0, hasEnded: false) }, onEnded: { pushUp($0, hasEnded: true) }))
-            .onDisappear {
-                handoff.miniCover = nil
-                handoff.miniBar = nil
-            }
+            .onDisappear { handoff.releaseMini(owner: owner) }
             .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.5), trigger: handoff.landings)
     }
 

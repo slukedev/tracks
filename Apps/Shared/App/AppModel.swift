@@ -582,7 +582,6 @@ final class AppModel {
         guard let title = state.title, let artist = state.artist else { return false }
         arrivingFrom = device?.id
         defer { arrivingFrom = nil }
-        if let device, controlledDeviceID == device.id { controlledDeviceID = nil }
         let carry = state.carry(bringsQueue: NearbyDevices.bringsQueue)
         var sources = [musicSource]
         if case .all = effectiveSourceSelection {
@@ -607,6 +606,9 @@ final class AppModel {
             case .song:
                 await player.start(request, from: .songs(String(localized: "From \(name)")))
             }
+            // The player stays on the device's song until it's here, then goes on with it;
+            // one that isn't found leaves the device in control.
+            if let device { controlledDeviceID = RemoteMove.controlled(afterMoving: device.id, succeeded: true, controlled: controlledDeviceID) }
             // Where it had got to, once it's playing here.
             if let position = state.position(at: .now), position > 3 {
                 for _ in 0..<20 where player.status != .playing {

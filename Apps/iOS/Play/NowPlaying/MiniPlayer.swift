@@ -14,6 +14,7 @@ struct MiniPlayer: View {
     @State private var playTaps = 0
     @State private var opensUnderFinger = false
     @State private var rowWidth: CGFloat = 0
+    @State private var owner = UUID()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -25,7 +26,7 @@ struct MiniPlayer: View {
                             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
                     }
                     .onChange(of: coverFrame(in: proxy), initial: true) { _, frame in
-                        handoff.miniCover = frame
+                        handoff.placeMini(cover: frame, owner: owner)
                     }
                 }
                 .clipped()
@@ -82,11 +83,8 @@ struct MiniPlayer: View {
             .padding(.horizontal, 12)
             // The bar's height is the system's; bigger type would only be cut off.
             .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { handoff.miniBar = $0 }
-            .onDisappear {
-                handoff.miniCover = nil
-                handoff.miniBar = nil
-            }
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { handoff.placeMini(bar: $0, owner: owner) }
+            .onDisappear { handoff.releaseMini(owner: owner) }
             .sensoryFeedback(.impact(weight: .medium, intensity: 0.8), trigger: playTaps)
             .sensoryFeedback(.impact(weight: .light, intensity: 0.7), trigger: nextTaps)
             .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.5), trigger: handoff.landings)

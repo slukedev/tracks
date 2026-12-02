@@ -48,39 +48,81 @@ struct ProgressCadenceTests {
 
 @Suite("The main player shows the music where it is")
 struct MainPlayerChoiceTests {
+    private func choose(speaker: Bool = false, controls: Bool = true, here: Bool = true, song: Bool = true, remembers: Bool = true, queue: Bool = true) -> MainPlayerChoice {
+        MainPlayerChoice.choose(hasSpeaker: speaker, controlsDevice: controls, deviceIsHere: here, deviceHasSong: song, remembersDevice: remembers, hasLocalQueue: queue)
+    }
+
     @Test("a speaker with a song wins over another device and this one")
     func speakerFirst() {
-        let choice = MainPlayerChoice.choose(hasSpeaker: true, controlsDevice: true, deviceHasSong: true, remembersDevice: true, hasLocalQueue: true)
-        #expect(choice == .speaker)
+        #expect(choose(speaker: true) == .speaker)
     }
 
     @Test("another device being controlled shows over this device's own queue")
     func remoteOverLocal() {
-        let choice = MainPlayerChoice.choose(hasSpeaker: false, controlsDevice: true, deviceHasSong: true, remembersDevice: false, hasLocalQueue: true)
-        #expect(choice == .remote)
+        #expect(choose(remembers: false) == .remote)
     }
 
     @Test("a device that drops with the player open stays on show, still, even with a queue here")
     func dropMidSession() {
-        let withQueue = MainPlayerChoice.choose(hasSpeaker: false, controlsDevice: true, deviceHasSong: false, remembersDevice: true, hasLocalQueue: true)
-        let withoutQueue = MainPlayerChoice.choose(hasSpeaker: false, controlsDevice: true, deviceHasSong: false, remembersDevice: true, hasLocalQueue: false)
-        #expect(withQueue == .remoteGone)
-        #expect(withoutQueue == .remoteGone)
-        #expect(!withoutQueue.closesPlayer)
+        #expect(choose(here: false, song: false, queue: true) == .remoteGone)
+        #expect(choose(here: false, song: false, queue: false) == .remoteGone)
+        #expect(!choose(here: false, song: false, queue: false).closesPlayer)
+    }
+
+    @Test("a device that's still here but stopped playing isn't lost: the player moves on to this one, or closes")
+    func stoppedIsNotGone() {
+        #expect(choose(here: true, song: false, queue: true) == .local)
+        #expect(choose(here: true, song: false, queue: false) == .none)
+        #expect(choose(here: true, song: false, queue: false).closesPlayer)
     }
 
     @Test("a device gone before the player ever showed it falls back to this device, or closes")
     func goneBeforeShown() {
-        let withQueue = MainPlayerChoice.choose(hasSpeaker: false, controlsDevice: true, deviceHasSong: false, remembersDevice: false, hasLocalQueue: true)
-        let withoutQueue = MainPlayerChoice.choose(hasSpeaker: false, controlsDevice: true, deviceHasSong: false, remembersDevice: false, hasLocalQueue: false)
-        #expect(withQueue == .local)
-        #expect(withoutQueue == .none)
-        #expect(withoutQueue.closesPlayer)
+        #expect(choose(here: false, song: false, remembers: false, queue: true) == .local)
+        #expect(choose(here: false, song: false, remembers: false, queue: false) == .none)
     }
 
     @Test("control handed back to this device forgets the one that was gone")
     func controlEnded() {
-        let choice = MainPlayerChoice.choose(hasSpeaker: false, controlsDevice: false, deviceHasSong: false, remembersDevice: true, hasLocalQueue: true)
-        #expect(choice == .local)
+        #expect(choose(controls: false, here: false, song: false) == .local)
+    }
+}
+
+@Suite("Bringing another device's song here")
+struct RemoteMoveTests {
+    @Test("the song arriving here hands the player to this device")
+    func arrived() {
+        #expect(RemoteMove.controlled(afterMoving: "mac", succeeded: true, controlled: "mac") == nil)
+    }
+
+    @Test("a song that can't be found here leaves the device in control, with the player on it")
+    func notFound() {
+        #expect(RemoteMove.controlled(afterMoving: "mac", succeeded: false, controlled: "mac") == "mac")
+    }
+
+    @Test("another device chosen meanwhile stays chosen, whether the move worked or not")
+    func choiceMeanwhile() {
+        #expect(RemoteMove.controlled(afterMoving: "mac", succeeded: true, controlled: "ipad") == "ipad")
+        #expect(RemoteMove.controlled(afterMoving: "mac", succeeded: false, controlled: "ipad") == "ipad")
+        #expect(RemoteMove.controlled(afterMoving: "mac", succeeded: false, controlled: nil) == nil)
+    }
+}
+
+@Suite("Up Next somewhere else keeps step with skips")
+struct ConnectedQueueTests {
+    private let queue = ["a", "b", "c", "d"]
+
+    @Test("skipping to a song in the list drops it and everything before it, at once")
+    func skipForward() {
+        #expect(ConnectedQueue.remaining(queue, after: "a", id: { $0 }) == ["b", "c", "d"])
+        #expect(ConnectedQueue.remaining(queue, after: "c", id: { $0 }) == ["d"])
+        #expect(ConnectedQueue.remaining(queue, after: "d", id: { $0 }) == [])
+    }
+
+    @Test("a song that isn't in the list, as after Previous or on another speaker, needs reading again")
+    func unknown() {
+        #expect(ConnectedQueue.remaining(queue, after: "z", id: { $0 }) == nil)
+        #expect(ConnectedQueue.remaining(queue, after: nil, id: { $0 }) == nil)
+        #expect(ConnectedQueue.remaining([String](), after: "a", id: { $0 }) == nil)
     }
 }

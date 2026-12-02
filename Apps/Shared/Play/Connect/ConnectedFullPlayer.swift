@@ -328,6 +328,8 @@ extension ConnectedFullPlayer {
             let bottomInset = max(8, proxy.safeAreaInsets.bottom - 14)
             VStack(spacing: 0) {
                 topBar(track)
+                    // Clear of an iPad window's controls, which sit in its top leading corner.
+                    .padding(.leading, proxy.containerCornerInsets.topLeading.width)
                     .environment(\.colorScheme, ink(.top).colorScheme)
                     .onGeometryChange(for: CGFloat.self, of: \.size.height) { topBarHeight = $0 }
                 if showsUpNext {

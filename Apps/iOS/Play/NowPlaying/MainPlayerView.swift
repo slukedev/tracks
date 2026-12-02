@@ -20,6 +20,8 @@ struct MainPlayerView: View {
             case .speaker:
                 if let address = model.controlledSpeaker {
                     SpeakerFullPlayer(address: address, onNavigate: onNavigate, close: close)
+                        // A speaker of its own: another's Up Next and state never carry over.
+                        .id(address)
                         .transition(handOver)
                 }
             case .remote, .remoteGone:
@@ -58,6 +60,7 @@ struct MainPlayerView: View {
         MainPlayerChoice.choose(
             hasSpeaker: model.controlledSpeaker != nil && model.controlledSpeakerNow != nil,
             controlsDevice: model.controlledDeviceID != nil,
+            deviceIsHere: model.nearby.devices.contains { $0.id == model.controlledDeviceID },
             deviceHasSong: model.controlledDevice != nil,
             remembersDevice: lastDevice != nil && lastDevice?.id == model.controlledDeviceID,
             hasLocalQueue: player.hasQueue
