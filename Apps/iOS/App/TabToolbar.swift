@@ -19,9 +19,11 @@ extension View {
         showsDevices: Bool = false,
         opensDevicesAtLaunch: Bool = false,
         opensSettingsAtLaunch: Bool = false,
+        showsSettings: Bool = true,
         @ToolbarContentBuilder actions: () -> Actions
     ) -> some View {
         modifier(TabRoot(
+            showsSettingsButton: showsSettings,
             title: title,
             hasSearchDrawer: hasSearchDrawer,
             showsDevicesButton: showsDevices,
@@ -54,6 +56,7 @@ extension View {
 }
 
 private struct TabRoot<Actions: ToolbarContent>: ViewModifier {
+    let showsSettingsButton: Bool
     let title: LocalizedStringKey
     let hasSearchDrawer: Bool
     let showsDevicesButton: Bool
@@ -63,7 +66,8 @@ private struct TabRoot<Actions: ToolbarContent>: ViewModifier {
     @State private var showsSettings: Bool
     @AppStorage(NearbyDevices.storageKey) private var showsDevices = true
 
-    init(title: LocalizedStringKey, hasSearchDrawer: Bool, showsDevicesButton: Bool, opensDevicesAtLaunch: Bool, opensSettingsAtLaunch: Bool, hasActions: Bool, actions: Actions) {
+    init(showsSettingsButton: Bool = true, title: LocalizedStringKey, hasSearchDrawer: Bool, showsDevicesButton: Bool, opensDevicesAtLaunch: Bool, opensSettingsAtLaunch: Bool, hasActions: Bool, actions: Actions) {
+        self.showsSettingsButton = showsSettingsButton
         self.title = title
         self.hasSearchDrawer = hasSearchDrawer
         self.showsDevicesButton = showsDevicesButton
@@ -96,10 +100,12 @@ private struct TabRoot<Actions: ToolbarContent>: ViewModifier {
                     .hidden(!showsDevices)
                     .visibilityPriority(.high)
                 }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Settings", systemImage: "gearshape") { showsSettings = true }
+                if showsSettingsButton {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Settings", systemImage: "gearshape") { showsSettings = true }
+                    }
+                    .visibilityPriority(.high)
                 }
-                .visibilityPriority(.high)
             }
             .sheet(isPresented: $showsSettings) {
                 SettingsSheet()

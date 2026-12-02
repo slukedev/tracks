@@ -6,6 +6,8 @@ import TracksCore
 /// Delete.
 struct PlayActions: View {
     let capture: Capture
+    /// Whether Delete is offered: by default, not on sample data.
+    var canDelete: Bool?
     var onDelete: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(PlayerModel.self) private var player
@@ -13,8 +15,9 @@ struct PlayActions: View {
     @Environment(\.openPlayRoute) private var openPlayRoute
     private var playback = CapturePlayback()
 
-    init(capture: Capture, onDelete: @escaping () -> Void) {
+    init(capture: Capture, canDelete: Bool? = nil, onDelete: @escaping () -> Void) {
         self.capture = capture
+        self.canDelete = canDelete
         self.onDelete = onDelete
     }
 
@@ -39,6 +42,8 @@ struct PlayActions: View {
                     if let url = URL(string: "https://music.apple.com/song/\(capture.songID)") { openURL(url) }
                 })
             }
+        }
+        if canDelete ?? !model.isShowingSampleData {
             actions.trailing.append(SongMenuButton(title: "Delete…", systemImage: "trash", role: .destructive, action: onDelete))
         }
         return actions
@@ -105,6 +110,8 @@ extension MixSong {
 /// Asks whether to delete one play or the whole song, then does it.
 struct DeleteConfirmation: ViewModifier {
     @Binding var capture: Capture?
+    /// Deletes the one play in the caller's own way, as History's undoable delete does.
+    var delete: ((PersistentIdentifier) -> Void)?
     @Environment(AppModel.self) private var model
     /// What the dialog shows, copied when it opens: a merge or iCloud can delete the row while
     /// it's up, and a deleted row can't be read.
@@ -134,7 +141,7 @@ struct DeleteConfirmation: ViewModifier {
                 presenting: pending
             ) { pending in
                 Button("Delete This Play", role: .destructive) {
-                    deletePlay(pending.id)
+                    if let delete { delete(pending.id) } else { deletePlay(pending.id) }
                 }
                 Button("Remove Song from History", role: .destructive) {
                     let (title, artistName) = (pending.title, pending.artistName)
@@ -159,8 +166,8 @@ struct DeleteConfirmation: ViewModifier {
 }
 
 extension View {
-    func deleteConfirmation(for capture: Binding<Capture?>) -> some View {
-        modifier(DeleteConfirmation(capture: capture))
+    func deleteConfirmation(for capture: Binding<Capture?>, delete: ((PersistentIdentifier) -> Void)? = nil) -> some View {
+        modifier(DeleteConfirmation(capture: capture, delete: delete))
     }
 }
 
