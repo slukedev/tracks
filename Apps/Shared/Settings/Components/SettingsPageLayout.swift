@@ -49,7 +49,9 @@ extension View {
 /// The height comes from the form's ideal size, never from anything measured and stored, so
 /// AppKit has nothing to loop on as the window resizes to each pane.
 struct SettingsPaneLayout: Layout {
-    static let width: CGFloat = 520
+    /// Room for every pane's tab in the window's toolbar, Menu Bar included, with none folded
+    /// into an overflow menu.
+    static let width: CGFloat = 560
 
     private var tallest: CGFloat {
         max(420, (NSScreen.main?.visibleFrame.height ?? 900) - 160)
