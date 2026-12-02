@@ -772,6 +772,16 @@ public final class TracksStore {
         try context.save()
     }
 
+    /// Deletes the plays with these ids, in one save. Ids already gone are skipped.
+    public func deletePlays(_ ids: Set<PersistentIdentifier>) throws {
+        guard !ids.isEmpty else { return }
+        let chosen = Array(ids)
+        let rows = try context.fetch(FetchDescriptor<Capture>(predicate: #Predicate { chosen.contains($0.persistentModelID) }))
+        guard !rows.isEmpty else { return }
+        Self.removePlays(rows, in: context)
+        try context.save()
+    }
+
     /// Deletes plays you removed, noting each for Trackside Cloud, which deletes them on
     /// every device.
     nonisolated static func removePlays(_ rows: [Capture], in context: ModelContext) {
