@@ -11,7 +11,8 @@ struct TracksideLinkTests {
     }
 
     private func body(_ request: URLRequest) throws -> [String: Any] {
-        try #require(try JSONSerialization.jsonObject(with: try #require(request.httpBody)) as? [String: Any])
+        let data = try #require(request.httpBody)
+        return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
     // MARK: - Wire

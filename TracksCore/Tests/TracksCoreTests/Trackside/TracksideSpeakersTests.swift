@@ -211,7 +211,8 @@ struct TracksideSpeakersTests {
         ])
         #expect(asked.map { $0.value(forHTTPHeaderField: "Idempotency-Key") } == [nil, "retry-1", nil, nil, nil, "cast-1", "move-1"])
         func body(_ index: Int) throws -> [String: Any] {
-            try #require(JSONSerialization.jsonObject(with: try #require(asked[index].httpBody)) as? [String: Any])
+            let data = try #require(asked[index].httpBody)
+            return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         }
         #expect(try body(0)["action"] as? String == "seek")
         #expect(try body(0)["position_ms"] as? Int == 120_500)

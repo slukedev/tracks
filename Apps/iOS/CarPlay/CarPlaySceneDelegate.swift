@@ -36,9 +36,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     /// under each shelf; the rest are a tap away on the shelf's page. A tile and its gap take
     /// 82 points, measured on a 720-point screen that fits seven beside the car's own side bar
     /// and the list's page arrows.
+    // The window CarPlay gives a template app has no size, nor does its screen, and its scene
+    // isn't a window scene, so `openSessions` can't reach the car's screen either; only the
+    // deprecated list of screens has it.
+    @diagnose(DeprecatedDeclaration, as: ignored)
     var shelfLength: Int {
-        // The window CarPlay gives a template app has no size, nor does its screen; only the
-        // list of screens has the car's.
         let car = UIScreen.screens.first { $0.traitCollection.userInterfaceIdiom == .carPlay }
         let width = car?.bounds.width ?? 0
         return min(Int(CPMaximumNumberOfGridImages), max(4, Int((width - 140) / 82)))

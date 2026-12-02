@@ -217,7 +217,7 @@ extension YourMusicScreen.Shelves {
         var made = await YourMusicScreen.shelves(
             index: music.shown,
             facts: feed.facts,
-            playable: PlayableSnapshot(downloaded: Set(music.downloads.items.keys), reachableServers: reachable),
+            playable: YourMusicScreen.PlayableSnapshot(downloaded: Set(music.downloads.items.keys), reachableServers: reachable),
             blocked: player.signals.blocked,
             now: .now
         )

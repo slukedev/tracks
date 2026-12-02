@@ -73,7 +73,7 @@ struct SourceBadge: View {
     }
 
     /// The song's album, wherever it's from: your own, Apple Music's, or your history's page.
-    private func albumAction(_ track: PlayerTrack, navigate: @escaping (NowPlayingDestination) -> Void) -> (() -> Void)? {
+    private func albumAction(_ track: PlayerTrack, navigate: NowPlayingNavigateAction) -> (() -> Void)? {
         let go: (PlayRoute) -> Void = { navigate(.play($0)) }
         if let local = track.local {
             return SongActions.local(local, music: music, player: player, go: go).goToAlbum
@@ -87,9 +87,22 @@ struct SourceBadge: View {
     }
 }
 
+/// Where Now Playing's menus lead, set by the player that shows them.
+struct NowPlayingNavigateAction: Equatable {
+    let run: @MainActor (NowPlayingDestination) -> Void
+
+    /// A player leads to the same places however often it redraws, so a new one made as it
+    /// does doesn't redraw everything that reads it.
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
+
+    @MainActor
+    func callAsFunction(_ destination: NowPlayingDestination) {
+        run(destination)
+    }
+}
+
 extension EnvironmentValues {
-    /// Where Now Playing's menus lead, set by the player that shows them.
-    @Entry var nowPlayingNavigate: ((NowPlayingDestination) -> Void)?
+    @Entry var nowPlayingNavigate: NowPlayingNavigateAction?
 }
 
 extension SourceWords {

@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import SwiftData
+import Synchronization
 @testable import TracksCore
 
 /// Which saves should reload which widget. Missing one leaves a widget stale for up to 15
@@ -151,19 +152,19 @@ struct WidgetFacesTests {
     /// `WidgetRefresher` observes `didSave` with the main context as the object.
     @Test("saving the store's context posts didSave, and an empty save posts nothing")
     func saveIsAnnounced() throws {
-        var announced = 0
+        let announced = Mutex(0)
         let observer = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave,
             object: store.context,
             queue: nil
-        ) { _ in announced += 1 }
+        ) { _ in announced.withLock { $0 += 1 } }
         defer { NotificationCenter.default.removeObserver(observer) }
 
         capture("Song", minutesAgo: 1)
         try store.context.save()
         try store.context.save()
 
-        #expect(announced == 1)
+        #expect(announced.withLock { $0 } == 1)
     }
 
     // MARK: - Top Songs

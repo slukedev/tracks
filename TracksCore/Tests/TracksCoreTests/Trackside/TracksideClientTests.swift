@@ -24,8 +24,10 @@ struct TracksideClientTests {
         #expect(stream.path() == "/api/v1/songs/s7m2/stream")
         #expect(T.query(stream) == ["mt": "eyJ1Ijoi"])
         let art = client.artworkURL(id: "c9d0", size: 600)
-        #expect(T.query(art) == ["mt": "eyJ1Ijoi", "size": "600"])
+        #expect(T.query(art) == ["size": "600"])
         #expect(client.artworkURL(id: "c9d0", size: 600) == art)
+        let fetched = try #require(client.authorize(art))
+        #expect(T.query(fetched) == ["mt": "eyJ1Ijoi", "size": "600"])
 
         let download = try await client.downloadRequest(songID: "s7m2", profile: "aac-256")
         #expect(download.value(forHTTPHeaderField: "Authorization") == "Bearer tsk_9pQsecret")
@@ -194,14 +196,15 @@ struct TracksideClientTests {
         let lan = TracksideServerURL(url: T.home, kind: .lan)
         let tailnet = TracksideServerURL(url: URL(string: "http://box.tailnet.ts.net:4747")!, kind: .tailnet)
         let lanUp = Mutex(true)
-        let endpoints = ServerEndpoints(serverUUID: T.serverUUID, candidates: [lan, tailnet], current: T.home, proofKey: T.deviceKey) { candidate, _, query in
+        let endpoints = ServerEndpoints(serverUUID: T.serverUUID, candidates: [lan, tailnet], current: T.home, proofKey: T.deviceKey, localGrace: .zero) { candidate, _, query in
             if candidate == lan, !lanUp.withLock({ $0 }) { throw URLError(.cannotConnectToHost) }
             return T.proven(candidate.url, query)
         }
         #expect(await endpoints.race() == lan)
         lanUp.withLock { $0 = false }
         let stub = StubTracksideTransport { request in
-            guard request.url?.host() == "box.tailnet.ts.net" else { throw URLError(.timedOut) }
+            // Unreachable but not worth asking again, so each request fails once.
+            guard request.url?.host() == "box.tailnet.ts.net" else { throw URLError(.cannotConnectToHost) }
             return (200, APIExamples.me, [:])
         }
         let client = TracksideClient(serverID: "home", endpoints: endpoints, apiKey: T.apiKey, mediaToken: nil, transport: stub)

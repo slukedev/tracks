@@ -69,9 +69,9 @@ struct SpeakerBoardTests {
         #expect(board.speaker("o1")?.volume == 60)
         #expect(board.hasPending)
         // An echo from before the command changes nothing.
-        board.apply(S.speaker(volume: 35, revision: 9))
+        board.apply(S.speaker(revision: 9, volume: 35))
         #expect(board.speaker("o1")?.volume == 60)
-        board.apply(S.speaker(volume: 58, revision: 11))
+        board.apply(S.speaker(revision: 11, volume: 58))
         #expect(!board.hasPending)
         #expect(board.speaker("o1")?.volume == 58)
     }
@@ -147,9 +147,9 @@ struct SpeakerBoardTests {
     @Test("a fresh list is the truth whatever revision came before, as after the server starts again")
     func freshList() {
         var board = S.board(S.speaker(revision: 900))
-        board.apply(S.speaker(volume: 10, revision: 3))
+        board.apply(S.speaker(revision: 3, volume: 10))
         #expect(board.speaker("o1")?.volume == 35)
-        board.load(TracksideSpeakerList(speakers: [S.speaker(volume: 10, revision: 3)]))
+        board.load(TracksideSpeakerList(speakers: [S.speaker(revision: 3, volume: 10)]))
         #expect(board.speaker("o1")?.volume == 10)
         board.remove("o1")
         #expect(board.speakers.isEmpty)
@@ -169,9 +169,11 @@ struct SpeakerBoardTests {
     func progress() {
         var board = S.board(S.speaker())
         let moved = TracksideSpeakerProgress(id: "o1", positionMS: 111_000, positionAt: S.start.addingTimeInterval(30), revision: 10, state: .playing)
-        #expect(!board.progress(moved))
+        let keptMove = board.progress(moved)
+        #expect(!keptMove)
         let paused = TracksideSpeakerProgress(id: "o1", positionMS: 112_000, positionAt: S.start.addingTimeInterval(31), revision: 10, state: .paused)
-        #expect(board.progress(paused))
+        let keptPause = board.progress(paused)
+        #expect(keptPause)
         #expect(board.speaker("o1")?.isPlaying == false)
     }
 

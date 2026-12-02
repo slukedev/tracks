@@ -230,17 +230,16 @@ struct SpeakersStoreTests {
         await until { service.calls.contains(.ungroup("o1")) }
     }
 
-    @Test("a reconnect reads the whole list again, and the speakers going away leaves a calm empty list")
+    @Test("a reconnect reads the whole list again, even during a read, and the speakers going away leaves a calm empty list")
     func reconnects() async {
         let service = FakeSpeakerService([S.speaker()])
         let store = await makeStore(service)
         #expect(service.calls == [.list(etag: nil)])
         store.refresh("home")
-        await until { service.calls.count == 2 }
-        #expect(service.calls.last == .list(etag: "W/\"1\""))
+        // Arrives before that read has answered, whose list may be from before the reconnect.
         store.handle(.hello(serverID: "x", seq: 1), from: "home")
         await until { service.calls.count == 3 }
-        #expect(service.calls.last == .list(etag: nil))
+        #expect(service.calls == [.list(etag: nil), .list(etag: "W/\"1\""), .list(etag: nil)])
 
         store.handle(.speakers(TracksideSpeakersState(state: .unavailable)), from: "home")
         #expect(store.board("home")?.speakers.isEmpty == true)

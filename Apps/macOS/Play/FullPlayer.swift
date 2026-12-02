@@ -37,7 +37,7 @@ struct FullPlayer: View {
             if let track = player.current {
                 content(track)
                     .environment(\.colorScheme, ink(.trailing).colorScheme)
-                    .environment(\.nowPlayingNavigate, { destination in
+                    .environment(\.nowPlayingNavigate, NowPlayingNavigateAction { destination in
                         close()
                         switch destination {
                         case .play(let route): openPlayRoute(route)

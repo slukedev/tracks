@@ -253,7 +253,8 @@ struct TracksideRelayTests {
         ])
         #expect(asked[0].value(forHTTPHeaderField: "Idempotency-Key") == "start-1")
         func body(_ index: Int) throws -> [String: Any] {
-            try #require(JSONSerialization.jsonObject(with: try #require(asked[index].httpBody)) as? [String: Any])
+            let data = try #require(asked[index].httpBody)
+            return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         }
         #expect(try body(0)["tier"] as? String == "cellular")
         let sent = try #require(try body(0)["play"] as? [String: Any])
