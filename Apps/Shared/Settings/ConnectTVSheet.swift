@@ -63,7 +63,7 @@ struct ConnectTVSheet: View {
                 .font(.title2.bold())
                 .padding([.horizontal, .top], 20)
             content
-                .settingsPane()
+                .settingsSheet()
             HStack(spacing: SettingsSpacing.standard) {
                 if phase == .lookingUp {
                     ProgressView()

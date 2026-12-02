@@ -607,7 +607,7 @@ struct ServerForm: View {
 
             form
                 .disabled(isConnecting)
-                .settingsPane()
+                .settingsSheet()
 
             HStack(spacing: SettingsSpacing.standard) {
                 if isConnecting {

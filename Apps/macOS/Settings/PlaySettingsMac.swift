@@ -73,7 +73,7 @@ private struct PlaySettingsLidarrSheet: View {
                     .formStyle(.grouped)
                     .toolbar(removing: .title)
             }
-            .frame(width: SettingsPaneLayout.width, height: 440)
+            .frame(width: SettingsPaneLayout.sheetWidth, height: 440)
 
             HStack {
                 Spacer()
