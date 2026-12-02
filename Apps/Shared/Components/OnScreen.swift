@@ -18,6 +18,25 @@ extension View {
         modifier(ScenePhaseTracker())
         #endif
     }
+
+    /// Keeps ``EnvironmentValues/isOnScreen`` false while another tab is showing. For the root
+    /// of each tab: a tab left keeps its views, and what ticks in them would go on ticking.
+    func tracksTabOnScreen() -> some View {
+        modifier(TabVisibilityTracker())
+    }
+}
+
+private struct TabVisibilityTracker: ViewModifier {
+    @Environment(\.isOnScreen) private var isOnScreen
+    /// A tab's views are made as it's first shown, so it starts out seen.
+    @State private var isShown = true
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.isOnScreen, isOnScreen && isShown)
+            .onAppear { isShown = true }
+            .onDisappear { isShown = false }
+    }
 }
 
 #if os(iOS)

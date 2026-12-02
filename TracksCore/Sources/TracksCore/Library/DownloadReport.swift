@@ -93,3 +93,58 @@ public enum DownloadReport {
         }
     }
 }
+
+extension DownloadReport {
+    /// Everything a page of downloads shows, worked out together: the songs in the order
+    /// chosen, their albums in the same order, how much room each album takes, the counts,
+    /// and what could go to make room.
+    public struct Snapshot: Sendable, Equatable {
+        public var songs: [DownloadedSong] = []
+        /// ``songs`` as a queue to play.
+        public var queue: [LocalTrack] = []
+        public var stats = Stats()
+        public var unplayed: [DownloadedSong] = []
+        public var unplayedBytes: Int64 = 0
+        /// By when their last song came down, by name, by artist, by room taken, or least
+        /// played first.
+        public var albums: [LocalAlbum] = []
+        public var albumBytes: [String: Int64] = [:]
+
+        public static let empty = Snapshot()
+
+        /// Stops as soon as the task is cancelled, so a page that has moved on to newer
+        /// downloads never shows an older answer.
+        public static func make(_ songs: [DownloadedSong], facts: [String: SongFacts], order: Order, now: Date = .now) throws(CancellationError) -> Snapshot {
+            var snapshot = Snapshot()
+            snapshot.songs = DownloadReport.sorted(songs, by: order, facts: facts)
+            snapshot.queue = snapshot.songs.map(\.track)
+            try check()
+            snapshot.stats = DownloadReport.stats(songs, facts: facts)
+            snapshot.unplayed = DownloadReport.unplayed(songs, facts: facts, now: now)
+            snapshot.unplayedBytes = snapshot.unplayed.map(\.bytes).reduce(0, +)
+            try check()
+
+            let bytesByID = Dictionary(songs.map { ($0.id, $0.bytes) }, uniquingKeysWith: max)
+            let albums = LocalLibraryIndex(tracks: songs.map(\.track)).albums
+            let bytes = Dictionary(uniqueKeysWithValues: albums.map { album in
+                (album.id, album.tracks.compactMap { bytesByID[$0.id] }.reduce(0, +))
+            })
+            let when = Dictionary(grouping: songs, by: \.track.albumKey).mapValues { $0.map(\.downloadedAt).max() ?? .distantPast }
+            let plays = { (album: LocalAlbum) in album.tracks.map { facts[$0.identity]?.plays ?? 0 }.reduce(0, +) }
+            snapshot.albums = switch order {
+            case .recent: albums.sorted { (when[$0.id] ?? .distantPast) > (when[$1.id] ?? .distantPast) }
+            case .title: albums
+            case .artist: albums.sorted { $0.artist.localizedStandardCompare($1.artist) == .orderedAscending }
+            case .size: albums.sorted { (bytes[$0.id] ?? 0) > (bytes[$1.id] ?? 0) }
+            case .leastPlayed: albums.sorted { plays($0) < plays($1) }
+            }
+            snapshot.albumBytes = bytes
+            try check()
+            return snapshot
+        }
+
+        private static func check() throws(CancellationError) {
+            if Task.isCancelled { throw CancellationError() }
+        }
+    }
+}

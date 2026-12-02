@@ -12,7 +12,10 @@ import TracksCore
 @MainActor
 final class PlaylistCloud {
     private weak var music: YourMusic?
-    private var state: SavedState
+    /// Read on the first sync rather than at launch.
+    private lazy var state: SavedState = Self.load()
+    /// Written off the main actor, a moment after a sync's run of changes.
+    private let record = CoalescingWriter<SavedState>.json(at: PlaylistCloud.url)
 
     nonisolated struct SavedState: Codable, Sendable {
         /// Each entry's place in its playlist, compared as text.
@@ -32,7 +35,10 @@ final class PlaylistCloud {
 
     init(music: YourMusic) {
         self.music = music
-        state = (try? Data(contentsOf: Self.url)).flatMap { try? JSONDecoder().decode(SavedState.self, from: $0) } ?? SavedState()
+    }
+
+    private static func load() -> SavedState {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(SavedState.self, from: $0) } ?? SavedState()
     }
 
     /// Whether the playlists are there to read whole, so one missing was deleted here.
@@ -49,8 +55,7 @@ final class PlaylistCloud {
     private static var url: URL { LibraryFolders.index.appending(path: "playlists-cloud.json") }
 
     private func save() {
-        guard let data = try? JSONEncoder().encode(state) else { return }
-        try? data.write(to: Self.url, options: .atomic)
+        record.keep(state)
     }
 
     // MARK: - Playlists

@@ -18,20 +18,37 @@ struct TracksApp: App {
                 .task { SharePlayController.shared.start(model: model) }
         }
         .onChange(of: scenePhase) { _, phase in
-            guard !model.isDemoLaunch else { return }
             switch phase {
             case .active:
+                guard !model.isDemoLaunch else { return }
                 // iOS suspends the app within about thirty seconds of it going away, so
                 // nothing has been pulled from iCloud since. Catch up before the user looks.
                 model.syncOnForeground()
             case .background:
-                // Flush before iOS suspends the app, which can happen inside the settle delay.
-                WidgetRefresher.shared?.reloadIfChanged()
-                // Where the music is, for a launch after iOS or a swipe ends the app.
-                model.player.saveSession()
+                if !model.isDemoLaunch {
+                    // Flush before iOS suspends the app, which can happen inside the settle delay.
+                    WidgetRefresher.shared?.reloadIfChanged()
+                    // Where the music is, for a launch after iOS or a swipe ends the app.
+                    model.player.saveSession()
+                }
+                Self.writePendingRecords()
+            case .inactive:
+                // Control Center, a call, or the way out: often the last moment before iOS
+                // suspends the app with no background phase at all.
+                Self.writePendingRecords()
             default:
                 break
             }
+        }
+    }
+
+    /// Writes every record still waiting, off the main actor, before iOS suspends the app.
+    private static func writePendingRecords() {
+        let application = UIApplication.shared
+        let task = application.beginBackgroundTask(withName: "Save Records")
+        Task {
+            await PendingWrites.flushAllInBackground()
+            application.endBackgroundTask(task)
         }
     }
 }

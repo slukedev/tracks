@@ -11,7 +11,7 @@ import TracksCore
 @Observable
 final class Downloads {
     /// A song kept on this iPhone.
-    struct Item: Codable, Sendable {
+    nonisolated struct Item: Codable, Sendable {
         let track: LocalTrack
         /// Its name in the downloads folder.
         let fileName: String
@@ -40,7 +40,11 @@ final class Downloads {
         }
     }
 
-    private(set) var items: [String: Item] = [:]
+    private(set) var items: [String: Item] = [:] {
+        didSet { itemsRevision &+= 1 }
+    }
+    /// Counts changes to ``items``, for what's worked out from them to know when to work again.
+    private(set) var itemsRevision = 0
     /// Songs on their way, by track id, from 0 to 1.
     private(set) var progress: [String: Double] = [:] {
         didSet {
@@ -71,7 +75,7 @@ final class Downloads {
     @ObservationIgnored private let servers: MusicServers
     /// A download under way: the song, and the attempt, so a late word from an attempt that
     /// was stopped or replaced is ignored.
-    struct Pending: Codable, Sendable {
+    nonisolated struct Pending: Codable, Sendable {
         let track: LocalTrack
         let attempt: String
         /// The bit rate asked for, or nil for the original file.
@@ -102,6 +106,11 @@ final class Downloads {
     static let sessionIdentifier = "com.luke.tracks.downloads"
     private static var recordURL: URL { LibraryFolders.index.appending(path: "downloads.json") }
     private static var pendingURL: URL { LibraryFolders.index.appending(path: "downloads-pending.json") }
+    /// The songs kept and the downloads under way, written together off the main actor, the
+    /// songs first: a download that has left the pending record is always in the songs one,
+    /// whenever the app is ended. A run of finishes is one write, not one of the whole record
+    /// per song.
+    @ObservationIgnored private let records: CoalescingWriter<([String: Item], [String: Pending])> = .json(at: Downloads.recordURL, then: Downloads.pendingURL)
 
     init(servers: MusicServers) {
         self.servers = servers
@@ -196,7 +205,7 @@ final class Downloads {
             failures[track.id] = nil
             task.resume()
         }
-        Self.save(pending, to: Self.pendingURL)
+        saveRecords()
     }
 
     /// Whether a download is queued and hasn't started: waiting for Wi-Fi, with cellular off.
@@ -232,18 +241,18 @@ final class Downloads {
             sizeUnknown.remove(id)
             pending[id] = nil
         }
-        Self.save(pending, to: Self.pendingURL)
+        saveRecords()
     }
 
     /// Deletes downloaded songs from this iPhone. They stay on the server.
     func remove(_ trackIDs: Set<String>) {
+        var removed: [String] = []
         for id in trackIDs {
-            if let item = items.removeValue(forKey: id) {
-                try? FileManager.default.removeItem(at: Self.fileURL(item.fileName))
-            }
+            if let item = items.removeValue(forKey: id) { removed.append(item.fileName) }
             failures[id] = nil
         }
-        Self.save(items, to: Self.recordURL)
+        Self.discard(removed)
+        saveRecords()
     }
 
     /// Files downloaded songs under their new copies, after their server entry moved to
@@ -257,7 +266,7 @@ final class Downloads {
             if let failure = failures.removeValue(forKey: oldID) { failures[track.id] = failure }
             changed = true
         }
-        if changed { Self.save(items, to: Self.recordURL) }
+        if changed { saveRecords() }
     }
 
     func removeAll() {
@@ -309,7 +318,8 @@ final class Downloads {
         started.remove(trackID)
         sizeUnknown.remove(trackID)
         pending[trackID] = nil
-        Self.save(pending, to: Self.pendingURL)
+        // Once, after the song is in its record too, so no write has it in neither.
+        defer { saveRecords() }
         switch outcome {
         case .finished:
             resumes[trackID] = nil
@@ -324,7 +334,6 @@ final class Downloads {
             items[trackID] = Item(track: track, fileName: fileName, bytes: bytes, downloadedAt: .now, requestedBitRate: current?.requestedBitRate)
             if replaced != fileName { Self.discard(replaced) }
             failures[trackID] = nil
-            Self.save(items, to: Self.recordURL)
             onDownloaded?(track)
             readFormat(of: trackID, fileName: fileName)
         case .failed(let reason):
@@ -362,7 +371,7 @@ final class Downloads {
                   let item = items[trackID], item.fileName == fileName
             else { return }
             items[trackID]?.format = AudioFormat.settled(actual: found, original: item.track.format)
-            Self.save(items, to: Self.recordURL)
+            saveRecords()
         }
     }
 
@@ -373,9 +382,19 @@ final class Downloads {
         return nil
     }
 
+    private func saveRecords() {
+        records.keep((items, pending))
+    }
+
+    /// iOS may suspend the app as soon as the completion runs, and a launch in the background
+    /// to finish downloads never reaches the scene's background phase: what's waiting is
+    /// written first.
     fileprivate func didFinishBackgroundEvents() {
-        backgroundCompletion?()
-        backgroundCompletion = nil
+        Task {
+            await records.flushInBackground()
+            backgroundCompletion?()
+            backgroundCompletion = nil
+        }
     }
 
     /// Shows the progress of downloads still running from before. Ones that finished while
@@ -409,7 +428,17 @@ final class Downloads {
 
     private static func discard(_ name: String?) {
         guard let name else { return }
-        try? FileManager.default.removeItem(at: fileURL(name))
+        discard([name])
+    }
+
+    private static func discard(_ names: [String]) {
+        guard !names.isEmpty else { return }
+        Task { await delete(names.map(fileURL)) }
+    }
+
+    @concurrent
+    private nonisolated static func delete(_ urls: [URL]) async {
+        for url in urls { try? FileManager.default.removeItem(at: url) }
     }
 
     /// Why a download failed, in a sentence that says what to do. The system's own words go
@@ -443,11 +472,6 @@ final class Downloads {
     nonisolated static func fileName(for trackID: String, attempt: String, suffix: String) -> String {
         let safe = trackID.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" }
         return String(safe) + "-" + attempt.prefix(8) + "." + (suffix.isEmpty ? "audio" : suffix)
-    }
-
-    private static func save<Value: Encodable>(_ value: Value, to url: URL) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
-        try? data.write(to: url, options: .atomic)
     }
 }
 

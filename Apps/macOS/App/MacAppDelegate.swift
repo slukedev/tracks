@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Observation
+import TracksCore
 import TracksMusic
 
 /// Owns what lives as long as the process, and starts it when the app finishes launching.
@@ -142,6 +143,8 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         model.player.saveSession()
+        // Quitting can't wait for a write in the background.
+        PendingWrites.flushAll()
     }
 
     /// Declares the work the app is doing while capture is running, so that the system

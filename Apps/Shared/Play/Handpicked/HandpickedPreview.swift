@@ -136,7 +136,7 @@ final class HandpickedPreview {
             let failed = item.status == .failed
             Task { @MainActor in if failed { self?.couldNotPlay() } }
         }
-        endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
+        endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: nil) { [weak self] _ in
             Task { @MainActor in self?.stop() }
         }
         audio.replaceCurrentItem(with: item)

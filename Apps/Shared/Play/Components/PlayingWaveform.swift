@@ -16,13 +16,14 @@ struct PlayingWaveform: View {
     /// reach, so it's given here; elsewhere it's applied as the foreground style.
     var color: Color = .accentColor
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isOnScreen) private var isOnScreen
 
     var body: some View {
         // Laid out as the symbol itself would be, so it sits on a label's line the same way,
         // with the platform's bars drawn over the space it takes.
         Image(systemName: "waveform")
             .opacity(0)
-            .overlay { MovingWaveform(isMoving: isActive && !reduceMotion, color: color) }
+            .overlay { MovingWaveform(isMoving: isActive && !reduceMotion && isOnScreen, color: color) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Now Playing")
     }

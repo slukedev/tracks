@@ -154,8 +154,8 @@ final class SpeedVolume {
         // Access changed in Settings while away; and a drive that started with Tracks in the
         // background can keep its speed coming once Tracks is in use again.
         for name in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {
-            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.becameActive() }
+            observers.append(center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                Task { @MainActor in self?.becameActive() }
             })
         }
         watching = Task { [weak self] in

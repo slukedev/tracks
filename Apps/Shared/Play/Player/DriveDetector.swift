@@ -38,11 +38,20 @@ final class DriveDetector {
 
     #if os(iOS)
     @ObservationIgnored private let motion = CMMotionActivityManager()
+    /// Where motion arrives, one reading at a time and in order, off the main actor.
+    @ObservationIgnored private let motionQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .utility
+        return queue
+    }()
     @ObservationIgnored private var sense = DriveSense()
     /// Listening for CarPlay, which needs no permission.
     @ObservationIgnored private var isListeningForCarPlay = false
     /// Sensing motion, once Motion & Fitness is asked for or allowed.
     @ObservationIgnored private var isSensingMotion = false
+    /// Readings in the order Core Motion gave them, taken one at a time on the main actor.
+    @ObservationIgnored private var readings: (feed: AsyncStream<DriveSense.Reading>.Continuation, taking: Task<Void, Never>)?
     @ObservationIgnored private var hasLookedBack = false
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
     /// Ends a drive once the car has been still long enough: Core Motion says nothing more
@@ -74,10 +83,14 @@ final class DriveDetector {
         listenForCarPlay()
         guard !isSensingMotion, CMMotionActivityManager.isActivityAvailable(), access != .denied else { return }
         isSensingMotion = true
-        motion.startActivityUpdates(to: .main) { [weak self] activity in
+        let (stream, feed) = AsyncStream.makeStream(of: DriveSense.Reading.self)
+        let taking = Task { [weak self] in
+            for await reading in stream { self?.take(reading) }
+        }
+        readings = (feed, taking)
+        motion.startActivityUpdates(to: motionQueue) { @Sendable activity in
             guard let activity else { return }
-            let reading = DriveSense.Reading(activity)
-            MainActor.assumeIsolated { self?.take(reading) }
+            feed.yield(DriveSense.Reading(activity))
         }
         lookBack()
         #endif
@@ -100,6 +113,9 @@ final class DriveDetector {
         isListeningForCarPlay = false
         isSensingMotion = false
         motion.stopActivityUpdates()
+        readings?.feed.finish()
+        readings?.taking.cancel()
+        readings = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         lingerCheck?.cancel()
@@ -157,8 +173,8 @@ final class DriveDetector {
             })
         }
         // Motion & Fitness may have been answered, or changed in Settings, while away.
-        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.becameActive() }
+        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
+            Task { @MainActor in self?.becameActive() }
         })
         checkCarPlay()
     }
@@ -179,9 +195,11 @@ final class DriveDetector {
         guard !hasLookedBack, access == .allowed else { return }
         hasLookedBack = true
         let end = Date.now
-        motion.queryActivityStarting(from: end.addingTimeInterval(-7 * 24 * 60 * 60), to: end, to: .main) { [weak self] activities, _ in
+        // A week of readings is thousands: read and sorted into drives off the main actor.
+        motion.queryActivityStarting(from: end.addingTimeInterval(-7 * 24 * 60 * 60), to: end, to: motionQueue) { @Sendable [weak self] activities, _ in
             let readings = (activities ?? []).map(DriveSense.Reading.init)
-            MainActor.assumeIsolated { self?.remember(DriveSense.drives(in: readings, until: end), until: end) }
+            let drives = DriveSense.drives(in: readings, until: end)
+            Task { @MainActor in self?.remember(drives, until: end) }
         }
     }
 
@@ -223,7 +241,7 @@ final class DriveDetector {
 }
 
 #if os(iOS)
-extension DriveSense.Reading {
+nonisolated extension DriveSense.Reading {
     init(_ activity: CMMotionActivity) {
         self.init(
             date: activity.startDate,

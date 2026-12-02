@@ -130,8 +130,20 @@ private struct FeedCardView: View {
             case .genre(let genre, let artists): GenreCard(genre: genre, artists: artists)
             }
         }
-        .clipShape(.rect(cornerRadius: 24, style: .continuous))
-        .shadow(color: .black.opacity(0.12), radius: 14, y: 7)
+        .clipShape(Self.shape)
+        // Every card is opaque, so its shadow is its shape's: drawn from the shape, not from
+        // the card's own pictures, it's cheap to scroll.
+        .background { Self.shape.shadowCaster(color: .black.opacity(0.12), radius: 14, y: 7) }
+    }
+
+    private static let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+}
+
+extension InsettableShape {
+    /// A shadow of this shape, for behind an opaque view of the same shape. Inset a point so
+    /// the fill can't show at the view's edge.
+    fileprivate func shadowCaster(color: Color, radius: CGFloat, y: CGFloat) -> some View {
+        inset(by: 1).fill(.black).shadow(color: color, radius: radius, y: y)
     }
 }
 
@@ -157,6 +169,28 @@ private struct FillPicture: View {
                 GeometryReader { proxy in
                     let side = max(proxy.size.width, proxy.size.height)
                     CoverImage(cover: cover, size: side, isBare: true)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                }
+            }
+            .clipped()
+    }
+}
+
+/// A picture filling its card as ``FillPicture`` does, blurred 40 points. Drawn an eighth of the
+/// size, blurred an eighth as much, then scaled up: the same picture, for a sixty-fourth of the
+/// blurring, which every card otherwise paid each frame it scrolled.
+private struct WashPicture: View {
+    let cover: CoverArt
+    private static let reduction: CGFloat = 8
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                GeometryReader { proxy in
+                    let side = max(proxy.size.width, proxy.size.height)
+                    CoverImage(cover: cover, size: side / Self.reduction, isBare: true)
+                        .blur(radius: 40 / Self.reduction)
+                        .scaleEffect(Self.reduction)
                         .frame(width: proxy.size.width, height: proxy.size.height)
                 }
             }
@@ -205,9 +239,13 @@ private struct CardButton: View {
     let title: LocalizedStringKey
     let systemImage: String
     let action: () -> Void
+    @State private var taps = 0
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            taps += 1
+            action()
+        } label: {
             Label(title, systemImage: systemImage)
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 16)
@@ -219,6 +257,7 @@ private struct CardButton: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.pressable)
+        .sensoryFeedback(Design.Haptic.start, trigger: taps)
     }
 }
 
@@ -229,6 +268,7 @@ private struct FeatureCard: View {
     let suggestion: SuggestedArtist
     @Environment(PlayerModel.self) private var player
     @Environment(AppModel.self) private var model
+    @State private var isStarting = false
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
@@ -248,9 +288,14 @@ private struct FeatureCard: View {
                 )
                 HStack(spacing: 10) {
                     if model.musicSource == .appleMusic {
-                        CardButton(title: "Play", systemImage: "play.fill") {
-                            Task { await ArtistPlayback.playTopSongs(of: suggestion.artist, player: player) }
+                        CardButton(title: isStarting ? "Starting…" : "Play", systemImage: "play.fill") {
+                            isStarting = true
+                            Task {
+                                await ArtistPlayback.playTopSongs(of: suggestion.artist, player: player)
+                                isStarting = false
+                            }
                         }
+                        .disabled(isStarting)
                     }
                     GlassCircleMenu(title: "More") {
                         SuggestedArtistMenu(suggestion: suggestion)
@@ -273,6 +318,7 @@ private struct ListCard: View {
     let artists: [SuggestedArtist]
     @Environment(PlayerModel.self) private var player
     @Environment(AppModel.self) private var model
+    @State private var taps = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -312,6 +358,7 @@ private struct ListCard: View {
                     .buttonStyle(.plain)
                     if model.musicSource == .appleMusic {
                         Button {
+                            taps += 1
                             Task { await ArtistPlayback.playTopSongs(of: artist.artist, player: player) }
                         } label: {
                             Text("Play")
@@ -336,6 +383,7 @@ private struct ListCard: View {
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.cardFill)
+        .sensoryFeedback(Design.Haptic.start, trigger: taps)
     }
 }
 
@@ -359,7 +407,10 @@ private struct SongCard: View {
             Spacer(minLength: 0)
             Button(action: play) {
                 CoverImage(cover: cover, size: Self.side)
-                    .shadow(color: .black.opacity(0.35), radius: 18, y: 10)
+                    .background {
+                        RoundedRectangle(cornerRadius: CoverImage.radius(for: Self.side), style: .continuous)
+                            .shadowCaster(color: .black.opacity(0.35), radius: 18, y: 10)
+                    }
             }
             .buttonStyle(.pressable)
             .accessibilityLabel(Text("Play \(song?.title ?? suggestion.artist.name)"))
@@ -461,8 +512,7 @@ private struct GenreCard: View {
                 LinearGradient(colors: [color, color.mix(with: .black, by: 0.45)], startPoint: .topLeading, endPoint: .bottomTrailing)
                 // The first of them, faint and large behind, so the card has their colour too.
                 if let first = artists.first {
-                    FillPicture(cover: first.artist.artwork.map(CoverArt.artwork) ?? .url(nil, seed: first.artist.name))
-                        .blur(radius: 40)
+                    WashPicture(cover: first.artist.artwork.map(CoverArt.artwork) ?? .url(nil, seed: first.artist.name))
                         .opacity(0.35)
                         .blendMode(.softLight)
                 }
