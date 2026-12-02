@@ -1,0 +1,9 @@
+# Made by `codeql test run`.
+*.testproj/
+*.actual
+codeql-pack.lock.yml
+# The Rust test extractor writes a crate around each test folder.
+rust-tests/*/Cargo.toml
+rust-tests/*/Cargo.lock
+rust-tests/*/lib.rs
+rust-tests/*/target/

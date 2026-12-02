@@ -1,0 +1,33 @@
+rules:
+  - id: main-queue-framework-observer
+    languages: [swift]
+    severity: WARNING
+    message: >-
+      This observer runs on the main queue, so whoever posts $N waits for the main thread.
+      The framework can post it off the main thread while the main thread waits on that
+      framework, and the watchdog kills the app (the CarPlay launch deadlock). Observe with
+      queue: nil and hop to the main actor.
+    metadata:
+      category: reliability
+      cwe: "CWE-833: Deadlock"
+      confidence: HIGH
+      references:
+        - docs/PlatformNotes.md
+    patterns:
+      - pattern-either:
+          - pattern: "$C.addObserver(forName: $N, object: $O, queue: .main, ...)"
+          - pattern: "$C.addObserver(forName: $N, object: $O, queue: OperationQueue.main, ...)"
+          - patterns:
+              - pattern-inside: |
+                  for $V in [..., $N, ...] {
+                    ...
+                  }
+              - pattern-either:
+                  - pattern: "$C.addObserver(forName: $V, object: $O, queue: .main, ...)"
+                  - pattern: "$C.addObserver(forName: $V, object: $O, queue: OperationQueue.main, ...)"
+      # Notifications the system posts from its own queues. UIKit and AppKit lifecycle
+      # notifications arrive on the main thread and are fine on the main queue.
+      - metavariable-regex:
+          metavariable: $N
+          regex: >-
+            ^(AVAudioSession|AVPlayerItem|AVPlayer|AVQueuePlayer|AVAudioEngine|AVCaptureSession|AVRouteDetector|AVSampleBufferAudioRenderer|AVSampleBufferDisplayLayer|MPMusicPlayerController|MPMediaLibrary|UserDefaults|NSUbiquitousKeyValueStore|ProcessInfo|NSPersistentCloudKitContainer|NSPersistentStoreCoordinator|NSManagedObjectContext|ModelContext|NSMetadataQuery)\.\w+$|^(Notification\.Name|NSNotification\.Name)?\.(CKAccountChanged|NSPersistentStoreRemoteChange|NSUbiquityIdentityDidChange|NSSystemClockDidChange|NSSystemTimeZoneDidChange|NSCalendarDayChanged|NSProcessInfoPowerStateDidChange|NSPersistentStoreCoordinatorStoresDidChange)$

@@ -1,0 +1,7 @@
+name: slukedev/tracks-rust-queries-tests
+version: 0.0.0
+extractor: rust
+tests: .
+dependencies:
+  slukedev/tracks-rust-queries: "*"
+  codeql/rust-all: "*"

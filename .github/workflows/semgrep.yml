@@ -1,0 +1,49 @@
+name: Semgrep
+
+# Tracks-specific Swift checks while CodeQL can't analyze Swift 6.4 (see codeql.yml). The
+# rules and their tests live in .github/semgrep/rules; findings go to code scanning.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: semgrep-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  semgrep:
+    name: Semgrep (swift)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      SEMGREP_VERSION: "1.187.0"
+      SEMGREP_SEND_METRICS: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Semgrep
+        run: pipx install "semgrep==$SEMGREP_VERSION"
+      - name: Test the rules
+        run: semgrep --test --metrics=off --disable-version-check .github/semgrep/rules
+      - name: Scan
+        run: |
+          semgrep scan --metrics=off --disable-version-check \
+            --config .github/semgrep/rules \
+            --sarif --output semgrep.sarif \
+            Apps TracksCore Widgets
+      - name: Upload to code scanning
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep

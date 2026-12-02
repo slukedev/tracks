@@ -1,0 +1,7 @@
+name: slukedev/tracks-swift-queries-tests
+version: 0.0.0
+extractor: swift
+tests: .
+dependencies:
+  slukedev/tracks-swift-queries: "*"
+  codeql/swift-all: "*"

@@ -1,0 +1,4 @@
+| crates/tracks-sample/src/lib.rs:2:5:2:25 | ... .unwrap() | `unwrap` in engine code can crash the app; return an error instead. |
+| crates/tracks-sample/src/lib.rs:6:6:6:40 | ... .expect(...) | `expect` in engine code can crash the app; return an error instead. |
+| crates/tracks-sample/src/lib.rs:12:14:12:20 | todo!... | `todo!` in engine code can crash the app; return an error instead. |
+| crates/tracks-sample/src/lib.rs:13:14:13:31 | panic!... | `panic!` in engine code can crash the app; return an error instead. |
