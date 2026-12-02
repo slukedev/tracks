@@ -73,6 +73,7 @@ struct PlayScreen: View {
                 .padding(.top, Self.topPadding)
                 .padding(.bottom, Design.Margin.section)
             }
+            .launchScroll()
             .onChange(of: feed.hasBuilt) {
                 if let anchor = LaunchScene.scrollAnchor {
                     proxy.scrollTo(anchor, anchor: .top)

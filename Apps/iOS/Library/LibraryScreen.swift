@@ -17,6 +17,7 @@ struct LibraryScreen: View {
                 .padding(.top, Design.Spacing.xSmall)
                 .padding(.bottom, Design.Margin.section)
         }
+        .launchScroll()
         .animation(Design.Motion.reduced(Design.Motion.fade, reduceMotion: reduceMotion), value: LibraryKey(source: model.musicSource, selection: model.effectiveSourceSelection))
         .tabRoot("Library")
         .sourceFilter()
@@ -64,11 +65,14 @@ struct LibraryScreen: View {
         return ranked.filter(present.contains)
     }
 
-    /// Your own music by where it is: "On This iPhone", "Home", "On This iPhone and Home".
+    /// Your own music by where it is: "On This iPhone" or "Home" alone, or "Files and Servers"
+    /// for several, short enough for a heading at any text size. The source menu names each.
     private func name(of player: MusicSource) -> String {
         guard player == .yourMusic else { return player.name }
         let own = model.sourceEntries.filter { $0.canPlay && ($0.id == .device || $0.id.isServer) }
-        return own.isEmpty ? player.name : own.map(\.name).formatted(.list(type: .and))
+        if own.count == 1, let only = own.first { return only.name }
+        if !own.isEmpty, own.allSatisfy(\.id.isServer) { return String(localized: "Servers") }
+        return MusicSource.ownMusicName
     }
 
     @ViewBuilder
