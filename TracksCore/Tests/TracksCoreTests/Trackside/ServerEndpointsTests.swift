@@ -319,6 +319,31 @@ struct ServerEndpointsTests {
         #expect(addresses.askedCount == 2)
     }
 
+    @Test("the media address over plain HTTP lasts only as long as its proof, and a stale one races again")
+    func mediaAddressFollowsProof() async throws {
+        let addresses = Addresses([Self.lan.url: .init()])
+        let endpoints = endpoints(addresses, current: Self.lan.url, candidates: [Self.lan], plainHTTPProofLifetime: .seconds(50))
+        _ = try await endpoints.provenBaseURL()
+        #expect(endpoints.mediaBaseURL() == Self.lan.url)
+        addresses.clock.advance(by: .seconds(49))
+        #expect(endpoints.mediaBaseURL() == Self.lan.url)
+        #expect(addresses.askedCount == 1)
+
+        addresses.clock.advance(by: .seconds(1))
+        #expect(endpoints.mediaBaseURL() == nil)
+        // Asking started a race in the background, which proves it again.
+        while addresses.askedCount < 2 { await Task.yield() }
+        _ = try await endpoints.provenBaseURL()
+        #expect(endpoints.mediaBaseURL() == Self.lan.url)
+        #expect(addresses.askedCount == 2)
+    }
+
+    @Test("the media address over https doesn't wait on a proof")
+    func mediaAddressOverHTTPS() {
+        let endpoints = endpoints(Addresses([:]))
+        #expect(endpoints.mediaBaseURL() == Self.public_.url)
+    }
+
     @Test("a network change races again and moves to what answers now")
     func pathChange() async {
         let addresses = Addresses([

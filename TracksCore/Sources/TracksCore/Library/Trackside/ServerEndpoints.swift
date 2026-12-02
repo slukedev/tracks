@@ -30,13 +30,24 @@ public actor ServerEndpoints {
     /// network went unnoticed.
     public let plainHTTPProofLifetime: Duration
 
-    /// Read without waiting on the actor, since media addresses are built synchronously.
-    private nonisolated let current: Mutex<URL>
+    /// The address in use and when it last proved itself, on ``elapsed``. Read without
+    /// waiting on the actor, since media addresses are built synchronously.
+    private nonisolated let current: Mutex<Current>
     private let probe: @Sendable (TracksideServerURL, Duration, [URLQueryItem]) async throws -> TracksidePing
     private var failures = 0
     private var racing: Task<TracksideServerURL?, Never>?
-    /// When the address in use last proved itself, on ``elapsed``.
-    private var provenAt: Duration?
+    /// When a race last started for a media address, so a page of covers starts one at most.
+    private var lastMediaRace: Duration?
+
+    private struct Current {
+        var url: URL
+        var provenAt: Duration?
+    }
+
+    private var provenAt: Duration? {
+        get { current.withLock { $0.provenAt } }
+        set { current.withLock { $0.provenAt = newValue } }
+    }
     /// Time since these endpoints were made, and a wait on the same clock. A clock of the
     /// caller's, so the grace, the timeout and a proof's lifetime are measured as it keeps time.
     private let elapsed: @Sendable () -> Duration
@@ -63,7 +74,7 @@ public actor ServerEndpoints {
         self.candidates = candidates
         self.proofKey = proofKey
         self.pins = pins ?? TracksidePins(candidates)
-        self.current = Mutex(current)
+        self.current = Mutex(Current(url: current))
         self.localGrace = localGrace
         self.timeout = timeout
         self.plainHTTPProofLifetime = plainHTTPProofLifetime
@@ -83,7 +94,27 @@ public actor ServerEndpoints {
     /// The address requests go to now. Media addresses are built from it; anything that
     /// carries the device key asks ``provenBaseURL()`` instead.
     public nonisolated var baseURL: URL {
-        current.withLock { $0 }
+        current.withLock { $0.url }
+    }
+
+    /// The address in use when the media token may go to it: always over https, and over
+    /// plain HTTP only within ``plainHTTPProofLifetime`` of its last proof on this network. A
+    /// stranger's network answering at a home address never sees the token. A stale plain
+    /// HTTP address starts a race, so the next request has one again.
+    public nonisolated func mediaBaseURL() -> URL? {
+        let (url, provenAt) = current.withLock { ($0.url, $0.provenAt) }
+        if url.scheme?.lowercased() == "https" { return url }
+        if let provenAt, elapsed() - provenAt < plainHTTPProofLifetime { return url }
+        Task { await self.raceForMedia() }
+        return nil
+    }
+
+    private func raceForMedia() async {
+        let now = elapsed()
+        if let provenAt, isFresh(provenAt) { return }
+        if let lastMediaRace, now - lastMediaRace < .seconds(30) { return }
+        lastMediaRace = now
+        await race()
     }
 
     /// The address in use, once it has proven it is the server: after the last race, and
@@ -145,18 +176,23 @@ public actor ServerEndpoints {
         if let racing { return await racing.value }
         provenAt = nil
         let usable = requiresHTTPS ? candidates.filter { $0.url.scheme?.lowercased() == "https" } : candidates
+        // The result is kept before the task ends, so a caller that joined it sees it too.
         let task = Task { [serverUUID, proofKey, localGrace, timeout, sleep, probe] in
-            await Self.pick(from: usable, serverUUID: serverUUID, proofKey: proofKey, localGrace: localGrace, timeout: timeout, sleep: sleep, probe: probe)
+            let chosen = await Self.pick(from: usable, serverUUID: serverUUID, proofKey: proofKey, localGrace: localGrace, timeout: timeout, sleep: sleep, probe: probe)
+            self.finishRace(chosen)
+            return chosen
         }
         racing = task
-        let chosen = await task.value
+        return await task.value
+    }
+
+    private func finishRace(_ chosen: TracksideServerURL?) {
         racing = nil
         failures = 0
         if let chosen {
-            current.withLock { $0 = chosen.url }
-            provenAt = elapsed()
+            let now = elapsed()
+            current.withLock { $0 = Current(url: chosen.url, provenAt: now) }
         }
-        return chosen
     }
 
     /// The network changed: Wi-Fi joined or left, a VPN came up. Nothing is sent with the key
