@@ -2,34 +2,12 @@ import SwiftUI
 import AppKit
 import TracksCore
 
-/// The Mac's Sources pane: Apple Music, the songs on this Mac and every server, then
-/// Play From once there are two. A Settings pane has nowhere to push, so each source's
-/// controls sit in its own section.
-struct SourcesSettingsPane: View {
-    @Environment(AppModel.self) private var model
+/// The songs on this Mac, in the Sources pane: how many, the folder they're in, and a look
+/// for new ones.
+struct MacDeviceSourceSection: View {
     @Environment(YourMusic.self) private var music
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let summary = SourceWords.summary(model.sourceEntries)
-        Form {
-            SettingsHero(
-                "Sources",
-                subtitle: (summary.asksForAction ? SettingsTone.attention : .plain).apply(to: Text(summary.value)),
-                systemImage: "square.stack.fill",
-                tint: .indigo
-            )
-            AppleMusicAccessSection()
-            deviceSection
-            ServersSection()
-            PlayFromSection()
-        }
-        .animation(SettingsMotion.row(reduceMotion: reduceMotion), value: model.sourceEntries.map(\.id))
-        .settingsPane()
-        .onAppear(perform: model.refreshMusicAuthorization)
-    }
-
-    private var deviceSection: some View {
         Section {
             LabeledContent("Songs") {
                 Text(music.fileTracks.count, format: .number)
@@ -65,3 +43,21 @@ struct SourcesSettingsPane: View {
         NSWorkspace.shared.activateFileViewerSelecting([folder])
     }
 }
+
+#if DEBUG
+/// A model on sample data. The flag goes in a volatile domain, so it never reaches the real
+/// app's defaults, and a preview never opens the real store.
+@MainActor
+private let previewModel: AppModel = {
+    UserDefaults.standard.setVolatileDomain(["TracksDemoData": true], forName: UserDefaults.argumentDomain)
+    return AppModel()
+}()
+
+#Preview("Sources") {
+    SourcesSettingsPage()
+        .environment(previewModel)
+        .environment(previewModel.player)
+        .environment(previewModel.yourMusic)
+        .environment(previewModel.lidarr)
+}
+#endif

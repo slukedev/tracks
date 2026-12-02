@@ -48,7 +48,7 @@ private struct SourceFilterModifier: ViewModifier {
         #if os(iOS)
         .sheet(isPresented: $managesSources) {
             NavigationStack {
-                SourcesPage()
+                SourcesSettingsPage()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("Done", role: .confirm) { managesSources = false }
