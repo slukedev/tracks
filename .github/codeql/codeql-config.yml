@@ -1,0 +1,23 @@
+name: Tracks CodeQL config
+
+# security-and-quality includes everything in security-extended; both are listed so dropping
+# the quality queries later is a one-line change.
+queries:
+  - uses: security-extended
+  - uses: security-and-quality
+
+# The custom query packs under .github/codeql/queries are added per language in
+# .github/workflows/codeql.yml, since a pack only applies to its own language.
+
+paths-ignore:
+  # Generated: UniFFI bindings and the engine's build output.
+  - Engine/apple/TracksEngine
+  - Engine/target
+  - Android/app/engine-bindings
+  - "**/build"
+  - "**/.build"
+  - DerivedData
+  # Test fixtures for the custom queries and Semgrep rules, which exist to trip them.
+  - .github/codeql/queries/rust-tests
+  - .github/codeql/queries/swift-tests
+  - .github/semgrep/rules

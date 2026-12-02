@@ -1,0 +1,116 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+          - language: python
+            build-mode: none
+          - language: rust
+            build-mode: none
+            queries: +./.github/codeql/queries/rust
+          - language: java-kotlin
+            build-mode: manual
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The Android app compiles against the engine's generated Kotlin bindings, which only
+      # need the engine built for this machine, not the NDK.
+      - name: Set up Java
+        if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Generate the engine's Kotlin bindings
+        if: matrix.language == 'java-kotlin'
+        working-directory: Engine
+        run: |
+          cargo build -p tracks-ffi --lib --release --locked
+          cargo run -q -p uniffi-bindgen --release --locked -- generate \
+            --library target/release/libtracks_engine.so \
+            --language kotlin --no-format --out-dir ../Android/app/engine-bindings/kotlin
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          config-file: ./.github/codeql/codeql-config.yml
+          queries: ${{ matrix.queries }}
+
+      - name: Build the Android app
+        if: matrix.language == 'java-kotlin'
+        working-directory: Android
+        run: ./gradlew --no-daemon --no-build-cache :app:compileDebugSources
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
+
+  # Switched off: CodeQL can't analyze Swift 6.4 or trace a build under Xcode 27, and Tracks
+  # needs both (iOS and macOS 27). GitHub's announcement:
+  # https://github.blog/changelog/2026-10-19-codeql-changes-for-macos-27-xcode-27-and-swift-6-4/
+  # and the upstream issue: https://github.com/github/codeql/issues/22742
+  # Locally the traced xcodebuild stops with "Bad CPU type in executable" on macOS 27's
+  # arm64e-only system tools. Once a CodeQL release supports Swift 6.4, set the repository
+  # variable CODEQL_SWIFT to true (Settings > Secrets and variables > Actions > Variables).
+  # Until then .github/semgrep runs the same checks as the Swift queries (see semgrep.yml).
+  analyze-swift:
+    name: Analyze (swift)
+    if: vars.CODEQL_SWIFT == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: swift
+          build-mode: manual
+          config-file: ./.github/codeql/codeql-config.yml
+          queries: +./.github/codeql/queries/swift
+      - name: Build both apps
+        run: .github/codeql/build-swift.sh "$RUNNER_TEMP/DerivedData"
+      - name: Analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:swift

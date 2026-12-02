@@ -1,0 +1,3 @@
+| test.swift:16:12:16:32 | call to SecItemAdd(_:_:) | This keychain item gets the default accessibility, which moves to another device; set kSecAttrAccessible to a ThisDeviceOnly value. |
+| test.swift:20:71:20:71 | kSecAttrAccessibleAfterFirstUnlock | `kSecAttrAccessibleAfterFirstUnlock` lets this keychain item move to another device; use the ThisDeviceOnly variant. |
+| test.swift:26:32:26:32 | kSecAttrAccessibleWhenUnlocked | `kSecAttrAccessibleWhenUnlocked` lets this keychain item move to another device; use the ThisDeviceOnly variant. |

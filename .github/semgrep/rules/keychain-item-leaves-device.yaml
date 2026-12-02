@@ -1,0 +1,42 @@
+rules:
+  - id: keychain-accessibility-leaves-device
+    languages: [swift]
+    severity: WARNING
+    message: >-
+      This accessibility lets the keychain item move to another device with an encrypted backup, Quick
+      Start or Migration Assistant. Tracks keeps server keys and device identities in the
+      keychain; use the ThisDeviceOnly variant.
+    metadata:
+      category: security
+      cwe: "CWE-312: Cleartext Storage of Sensitive Information"
+      confidence: HIGH
+    pattern-either:
+      - pattern: kSecAttrAccessibleWhenUnlocked
+      - pattern: kSecAttrAccessibleAfterFirstUnlock
+      - pattern: kSecAttrAccessibleAlways
+  - id: keychain-add-without-accessibility
+    languages: [swift]
+    severity: WARNING
+    message: >-
+      This keychain item gets the default accessibility, kSecAttrAccessibleWhenUnlocked,
+      which moves to another device. Set kSecAttrAccessible to a ThisDeviceOnly value.
+    metadata:
+      category: security
+      cwe: "CWE-312: Cleartext Storage of Sensitive Information"
+      confidence: HIGH
+    patterns:
+      - pattern: SecItemAdd(...)
+      - pattern-inside: |
+          func $F(...) { ... }
+      - pattern-not-inside: |
+          func $F(...) {
+            ...
+            kSecAttrAccessible
+            ...
+          }
+      - pattern-not-inside: |
+          func $F(...) {
+            ...
+            <... kSecAttrAccessible ...>
+            ...
+          }
