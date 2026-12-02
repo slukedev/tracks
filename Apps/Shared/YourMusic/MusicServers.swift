@@ -1247,7 +1247,7 @@ final class MusicServers {
     }
 
     /// The request a background download makes: the original file, or a smaller copy at the
-    /// bit rate asked for. Trackside's carries this device's key in its header.
+    /// bit rate asked for. Trackside's carries the media token, never this device's key.
     /// Nil for a Trackside server none of whose addresses has proven it is the server.
     func downloadRequest(serverID: String, songID: String, maxBitRate: Int?) async -> URLRequest? {
         if let client = subsonic[serverID] {

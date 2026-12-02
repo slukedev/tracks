@@ -479,6 +479,12 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unc
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let (id, attempt) = Downloads.parse(downloadTask.taskDescription) else { return }
+        guard ServerSessions.stayedOnServer(downloadTask) else {
+            Self.log.error("A download was redirected off its server, so it wasn't kept")
+            let reason = String(localized: "Your server sent it from somewhere else, so it wasn’t kept.")
+            Task { @MainActor in self.owner?.didFinish(id, attempt: attempt, fileName: nil, bytes: 0, outcome: .failed(reason)) }
+            return
+        }
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
         guard (200..<300).contains(status) else {
             let reason = String(localized: "The server wouldn't send it (\(status)).")
