@@ -72,6 +72,32 @@ struct LastFMSessionStoreTests {
         #expect(vault.current == first)
     }
 
+    @Test("the key is kept for this device only, and one an earlier build saved is moved across once")
+    func thisDeviceOnly() throws {
+        #expect(vault.save(first))
+        #expect(keychain.items.values.map(\.accessibility) == [.afterFirstUnlockThisDeviceOnly])
+
+        let item = LastFMSessionStore.Vault.item(for: "listener")
+        vault.clear()
+        // What an earlier build left: a key a backup could carry to another device.
+        #expect(keychain.write(Data("old-key".utf8), to: item, accessibility: .afterFirstUnlock) == errSecSuccess)
+        scratch.defaults.set("listener", forKey: LastFMSessionStore.usernameKey)
+
+        keychain.refusesWrites = errSecInteractionNotAllowed
+        #expect(vault.current?.sessionKey == "old-key")
+        #expect(keychain.items[item]?.accessibility == .afterFirstUnlock)
+
+        keychain.refusesWrites = nil
+        #expect(vault.current?.sessionKey == "old-key")
+        let moved = try #require(keychain.items[item])
+        #expect(moved.accessibility == .afterFirstUnlockThisDeviceOnly)
+        #expect(moved.data == Data("old-key".utf8))
+        #expect(keychain.items.count == 1)
+
+        keychain.refusesWrites = errSecInteractionNotAllowed
+        #expect(vault.current?.sessionKey == "old-key")
+    }
+
     @Test("signing out removes the key and the username")
     func clear() {
         #expect(vault.save(first))

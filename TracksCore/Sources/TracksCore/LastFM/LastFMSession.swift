@@ -19,6 +19,8 @@ public enum LastFMSessionStore {
     // Renaming either signs every existing user out of Last.fm.
     static let service = "com.luke.tracks.lastfm"
     static let usernameKey = "TracksLastFMUsername"
+    /// Set once the key is kept for this device only, so it's moved across just once.
+    static let thisDeviceOnlyKey = "TracksLastFMKeyThisDeviceOnly"
 
     /// Where the username lives, so settings can show who's connected without the Keychain.
     static var defaults: UserDefaults {
@@ -55,12 +57,13 @@ public enum LastFMSessionStore {
         /// build without an access group) leaves the previous session working.
         func save(_ session: LastFMSession) -> Bool {
             let data = Data(session.sessionKey.utf8)
-            // The app can launch at login before the first unlock.
-            var status = keychain.write(data, to: Self.item(for: session.username), accessibility: .afterFirstUnlock)
+            // The app can launch at login, and scrobble in the background, before the first
+            // unlock. A backup never carries the key to another device.
+            var status = keychain.write(data, to: Self.item(for: session.username), accessibility: .afterFirstUnlockThisDeviceOnly)
             #if os(macOS)
             if status == errSecMissingEntitlement {
                 // A build without a keychain access group can only use the file-based keychain.
-                status = keychain.write(data, to: Self.legacyItem(for: session.username), accessibility: .afterFirstUnlock)
+                status = keychain.write(data, to: Self.legacyItem(for: session.username), accessibility: .afterFirstUnlockThisDeviceOnly)
             } else if status == errSecSuccess {
                 keychain.delete(Self.legacyItem(for: session.username))
             }
@@ -71,6 +74,7 @@ public enum LastFMSessionStore {
             }
             let previous = defaults.string(forKey: usernameKey)
             defaults.set(session.username, forKey: usernameKey)
+            defaults.set(true, forKey: thisDeviceOnlyKey)
             if let previous, previous != session.username { deleteKey(for: previous) }
             return true
         }
@@ -80,6 +84,7 @@ public enum LastFMSessionStore {
                 deleteKey(for: username)
             }
             defaults.removeObject(forKey: usernameKey)
+            defaults.removeObject(forKey: thisDeviceOnlyKey)
         }
 
         /// The data protection keychain, which on the Mac isn't tied to the code signature
@@ -101,18 +106,32 @@ public enum LastFMSessionStore {
         }
 
         func readKey(for username: String) -> String? {
-            if let key = key(in: keychain.read(Self.item(for: username))) { return key }
+            if let key = key(in: keychain.read(Self.item(for: username))) {
+                keepForThisDeviceOnly(key, for: username)
+                return key
+            }
             #if os(macOS)
             // Moved across the first time it's read, so a Mac that connected before this keeps
             // its account. The old copy stays until the move has worked.
             guard let key = key(in: keychain.read(Self.legacyItem(for: username))) else { return nil }
-            if keychain.write(Data(key.utf8), to: Self.item(for: username), accessibility: .afterFirstUnlock) == errSecSuccess {
+            if keychain.write(Data(key.utf8), to: Self.item(for: username), accessibility: .afterFirstUnlockThisDeviceOnly) == errSecSuccess {
                 keychain.delete(Self.legacyItem(for: username))
+                defaults.set(true, forKey: thisDeviceOnlyKey)
             }
             return key
             #else
             return nil
             #endif
+        }
+
+        /// A key saved by an earlier build could be restored onto another device from a
+        /// backup. It's written again in place, which changes only its accessibility, so there's
+        /// never a moment without it; a refused write is tried again on the next read.
+        private func keepForThisDeviceOnly(_ key: String, for username: String) {
+            guard !defaults.bool(forKey: thisDeviceOnlyKey) else { return }
+            if keychain.write(Data(key.utf8), to: Self.item(for: username), accessibility: .afterFirstUnlockThisDeviceOnly) == errSecSuccess {
+                defaults.set(true, forKey: thisDeviceOnlyKey)
+            }
         }
 
         private func key(in read: KeychainRead) -> String? {

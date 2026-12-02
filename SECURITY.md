@@ -21,7 +21,7 @@ Tracks has no account server. What there is to attack is the app, its extensions
 
 The self-hosted Trackside server has its own section below.
 
-The Last.fm session key never expires and is enough by itself to scrobble as the user, so Tracks stores it in the Keychain and not in `UserDefaults` or the App Group container. Any way of getting at it is in scope, whether through another app, an extension that shouldn't have it, a log or crash report, or a request to anywhere other than Last.fm.
+The Last.fm session key never expires and is enough by itself to scrobble as the user, so Tracks stores it in the Keychain and not in `UserDefaults` or the App Group container. The item is readable after the first unlock, so that scrobbling works in the background, and kept for this device only, so a backup, Quick Start or Migration Assistant never carries it to another device. A key saved by an earlier build is moved to this-device-only the first time it is read. Any way of getting at it is in scope, whether through another app, an extension that shouldn't have it, a log or crash report, or a request to anywhere other than Last.fm.
 
 The Last.fm API key and shared secret identify the application. They're read from the gitignored `Config/Secrets.xcconfig`, and the tracked `Config/Tracks.xcconfig` leaves them empty. A commit, workflow or build step that would publish them is in scope. Any Last.fm desktop client has to ship its secret inside the app, where it can be extracted, and that alone is a limitation of Last.fm's authentication that Tracks can't fix.
 
