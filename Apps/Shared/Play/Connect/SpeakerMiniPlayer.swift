@@ -3,13 +3,14 @@ import TracksCore
 
 #if os(iOS)
 /// The mini player while a speaker's song is on show: the song, the speaker, and its play
-/// button. Tapping it opens the full player for the speaker.
+/// button. Tapping it opens the full player for the speaker, grown from the cover.
 struct SpeakerMiniPlayer: View {
     let address: SpeakerAddress
     let speaker: TracksideSpeaker
     let open: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @State private var handoff = PlayerHandoff.shared
 
     var body: some View {
         let track = model.speakerTrack(speaker, on: address.serverID)
@@ -17,7 +18,8 @@ struct SpeakerMiniPlayer: View {
         HStack(spacing: 10) {
             Button(action: open) {
                 HStack(spacing: 10) {
-                    CoverImage(cover: track.cover, size: placement == .inline ? 26 : 32)
+                    CoverImage(cover: track.cover, size: coverSide)
+                        .opacity(handoff.hidesMiniCover ? 0 : 1)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(track.title)
                             .font(.subheadline.weight(.semibold))
@@ -47,7 +49,11 @@ struct SpeakerMiniPlayer: View {
             }
         }
         .padding(.horizontal, 12)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .miniPlayerHandoff(coverSide: coverSide)
         .animation(Design.Motion.fade, value: isConnecting)
     }
+
+    private var coverSide: CGFloat { placement == .inline ? 26 : 32 }
 }
 #endif

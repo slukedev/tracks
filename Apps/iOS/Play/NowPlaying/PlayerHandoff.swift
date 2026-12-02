@@ -28,6 +28,23 @@ final class PlayerHandoff {
 
     var miniCover: CGRect?
     var miniBar: CGRect?
+    /// The mini player whose cover and bar those are. The tab bar swaps one mini player for
+    /// another (a speaker's, another device's, this iPhone's), and the one leaving can say so
+    /// after the one arriving has said where it is.
+    @ObservationIgnored private var miniOwner: UUID?
+
+    func placeMini(cover: CGRect? = nil, bar: CGRect? = nil, owner: UUID) {
+        miniOwner = owner
+        if let cover { miniCover = cover }
+        if let bar { miniBar = bar }
+    }
+
+    func releaseMini(owner: UUID) {
+        guard miniOwner == owner else { return }
+        miniOwner = nil
+        miniCover = nil
+        miniBar = nil
+    }
     var source: Source?
     var screen: CGRect = .zero
     var safeArea = EdgeInsets()

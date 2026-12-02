@@ -69,7 +69,7 @@ struct RootView: View {
                 if let address = model.controlledSpeaker, let speaker = model.controlledSpeakerNow {
                     SpeakerMiniPlayer(address: address, speaker: speaker, open: openNowPlaying)
                 } else if let device = model.controlledDevice {
-                    RemoteMiniPlayer(device: device)
+                    RemoteMiniPlayer(device: device, open: openNowPlaying)
                 } else {
                     MiniPlayer(open: openNowPlaying, onNavigate: go(to:))
                 }
@@ -130,8 +130,8 @@ struct RootView: View {
                 }
             }
             #endif
-            .onChange(of: player.hasQueue) { _, hasQueue in
-                if hasQueue, LaunchScene.opensNowPlaying { openNowPlaying() }
+            .onChange(of: model.mainPlayerHasSong, initial: true) { _, hasSong in
+                if hasSong, LaunchScene.opensNowPlaying { openNowPlaying() }
             }
             .modelContainer(store.container)
             .environment(model)

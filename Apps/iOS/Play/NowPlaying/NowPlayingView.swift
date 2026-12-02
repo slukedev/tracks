@@ -387,7 +387,7 @@ struct NowPlayingView: View {
 
 /// Asks for the status bar in `scheme` while the player is more open than not. Its own view,
 /// so following the handoff never redraws the player.
-private struct StatusBarInk: View {
+struct StatusBarInk: View {
     let scheme: ColorScheme
     @State private var handoff = PlayerHandoff.shared
 

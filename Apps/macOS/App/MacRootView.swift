@@ -89,6 +89,7 @@ struct MacRootView: View {
                     Group {
                         if let address = model.controlledSpeaker, model.controlledSpeakerNow != nil {
                             SpeakerFullPlayer(address: address) { playerWindow.showsFullPlayer = false }
+                                .id(address)
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
                         } else if let device = model.controlledDevice {
                             RemoteFullPlayer(device: device) { playerWindow.showsFullPlayer = false }

@@ -9,11 +9,15 @@ struct RemoteScrubber: View {
     @Environment(AppModel.self) private var model
     @Environment(\.isOnScreen) private var isOnScreen
     @State private var dragFraction: Double?
+    @State private var barWidth: CGFloat = 0
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         if let duration = state.duration, duration > 0 {
-            // Still while the other device is paused, or while this can't be seen.
-            TimelineView(.animation(minimumInterval: 1, paused: !state.isPlaying || dragFraction != nil || !isOnScreen)) { context in
+            // Redrawn as often as the fill moves a whole pixel, and only while it plays and
+            // can be seen.
+            let interval = Scrubber.cadence(duration: duration, length: barWidth, scale: displayScale, showsTimes: showsTimes)
+            TimelineView(.animation(minimumInterval: interval, paused: !state.isPlaying || dragFraction != nil || !isOnScreen)) { context in
                 let live = min(1, max(0, (state.position(at: context.date) ?? 0) / duration))
                 let fraction = dragFraction ?? live
                 VStack(spacing: 4) {
@@ -41,6 +45,7 @@ struct RemoteScrubber: View {
                         .animation(.easeOut(duration: 0.13), value: dragFraction == nil)
                     }
                     .frame(height: 14)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { barWidth = $0 }
                     if showsTimes {
                         HStack {
                             Text(verbatim: Scrubber.format(fraction * duration))
