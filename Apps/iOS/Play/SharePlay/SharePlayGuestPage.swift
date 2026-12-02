@@ -4,7 +4,8 @@ import TracksCore
 
 extension View {
     /// Opens the SharePlay page when this iPhone joins someone else's SharePlay, over whatever
-    /// is on screen, and asks before a scanned code ends this iPhone's own. Now Playing closes
+    /// is on screen, and asks before a scanned code ends this iPhone's own or leaves the one
+    /// it's in. Now Playing closes
     /// first: a sheet or an alert can't show from under a full-screen cover.
     func sharePlayGuestPage(closing showsNowPlaying: Binding<Bool>) -> some View {
         modifier(SharePlayPresenter(showsNowPlaying: showsNowPlaying))
@@ -25,6 +26,7 @@ private struct SharePlayPresenter: ViewModifier {
         content
             .sheet(isPresented: $isPresented, onDismiss: pageClosed) {
                 SharePlayGuestPage()
+                    .asksBeforeJoining(isPresented: Binding { asksToEnd && isPresented } set: { asksToEnd = $0 })
             }
             .onChange(of: sharePlay.showsGuestPage, initial: true) { _, shows in
                 guard shows else {
@@ -54,27 +56,15 @@ private struct SharePlayPresenter: ViewModifier {
                     guard sharePlay.pendingInvite != nil else { return }
                     // Closing Now Playing closed the code with it, and with no one joined,
                     // SharePlay went too: nothing left to ask about.
-                    if sharePlay.role == .host {
+                    if sharePlay.role != .idle {
                         asksToEnd = true
                     } else {
                         sharePlay.endHostingAndJoin()
                     }
                 }
             }
-            .alert("End Your SharePlay?", isPresented: $asksToEnd) {
-                Button("End and Join", role: .destructive, action: sharePlay.endHostingAndJoin)
-                Button("Cancel", role: .cancel) { sharePlay.pendingInvite = nil }
-            } message: {
-                Text(joinMessage)
-            }
-    }
-
-    private var joinMessage: String {
-        switch sharePlay.guestCount {
-        case 0: String(localized: "To add songs to someone else's music, this iPhone stops sharing its own.")
-        case 1: String(localized: "The person adding songs to your music will be disconnected.")
-        case let count: String(localized: "The \(count) people adding songs to your music will be disconnected.")
-        }
+            // From the SharePlay page when it's open: an alert can't show from under a sheet.
+            .asksBeforeJoining(isPresented: Binding { asksToEnd && !isPresented } set: { asksToEnd = $0 })
     }
 
     /// The page went away without Leave or Close: something else took the screen, or it was
@@ -85,6 +75,44 @@ private struct SharePlayPresenter: ViewModifier {
             sharePlay.closeEnded()
         } else {
             sharePlay.leave()
+        }
+    }
+}
+
+private extension View {
+    func asksBeforeJoining(isPresented: Binding<Bool>) -> some View {
+        modifier(JoinConfirmation(isPresented: isPresented))
+    }
+}
+
+/// Asks before a scanned code ends this iPhone's SharePlay or leaves the one it's in.
+private struct JoinConfirmation: ViewModifier {
+    @Binding var isPresented: Bool
+    private var sharePlay = SharePlayController.shared
+
+    init(isPresented: Binding<Bool>) {
+        _isPresented = isPresented
+    }
+
+    func body(content: Content) -> some View {
+        let isGuest = sharePlay.role == .guest
+        content
+            .alert(isGuest ? "Leave This SharePlay?" as LocalizedStringKey : "End Your SharePlay?", isPresented: $isPresented) {
+                Button(isGuest ? "Leave and Join" as LocalizedStringKey : "End and Join", role: .destructive, action: sharePlay.endHostingAndJoin)
+                Button("Cancel", role: .cancel) { sharePlay.pendingInvite = nil }
+            } message: {
+                Text(message)
+            }
+    }
+
+    private var message: String {
+        if sharePlay.role == .guest {
+            return String(localized: "You’ll stop adding songs to their music.")
+        }
+        return switch sharePlay.guestCount {
+        case 0: String(localized: "To add songs to someone else's music, this iPhone stops sharing its own.")
+        case 1: String(localized: "The person adding songs to your music will be disconnected.")
+        case let count: String(localized: "The \(count) people adding songs to your music will be disconnected.")
         }
     }
 }

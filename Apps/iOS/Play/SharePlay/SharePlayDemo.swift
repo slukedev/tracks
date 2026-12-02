@@ -19,6 +19,7 @@ import TracksCore
 ///     guest.code.looking          scanned, and still looking for the host
 ///     guest.code.reconnecting     joined by code, and lost the host for now
 ///     guest.code.nolocalnetwork   scanned, but Local Network is off here
+///     guest.scan        joined someone's, then another SharePlay's code is scanned
 ///
 /// `-TracksSharePlaySearch "sun"` types a search on the guest page, and marks one result added
 /// and another not.
@@ -73,6 +74,10 @@ final class SharePlayDemo {
             }
             if scene == "guest.ended" {
                 controller.pretendGuest { $0.end() }
+            }
+            if scene == "guest.scan" {
+                try? await Task.sleep(for: .seconds(1))
+                controller.join(SharePlayInvite())
             }
         }
     }
