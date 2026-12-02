@@ -11,6 +11,7 @@ struct RemoteTransport: View {
     /// Off in the mini player, which has Play and Next only, as Music's does.
     var showsPrevious = true
     @Environment(AppModel.self) private var model
+    @State private var presses = 0
 
     var body: some View {
         HStack(spacing: size == .large ? 26 : 8) {
@@ -22,6 +23,7 @@ struct RemoteTransport: View {
             button("Next", "forward.fill", .next, diameter: small)
                 .disabled(!state.canSkipForward)
         }
+        .sensoryFeedback(Design.Haptic.secondary, trigger: presses)
     }
 
     private var small: CGFloat { size == .large ? 36 : 30 }
@@ -38,6 +40,7 @@ struct RemoteTransport: View {
 
     private func button(_ title: LocalizedStringKey, _ symbol: String, _ action: RemoteAction, diameter: CGFloat) -> some View {
         Button {
+            presses += 1
             model.nearby.perform(action, on: device)
         } label: {
             Image(systemName: symbol)

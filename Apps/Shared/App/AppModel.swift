@@ -305,6 +305,7 @@ final class AppModel {
         #if DEBUG
         nearby.showSample()
         if UserDefaults.standard.string(forKey: "TracksNearbyDemo") == "control" { controlledDeviceID = "sample" }
+        SpeakerPlayerDemo.start(in: self)
         #endif
     }
 

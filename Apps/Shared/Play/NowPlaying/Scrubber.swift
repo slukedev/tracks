@@ -131,6 +131,17 @@ struct Scrubber: View {
         #endif
     }
 
+    /// How often a small bar moves on while playing: whenever its fill has moved a whole pixel
+    /// (see ``ProgressCadence``), and on the Mac no more than once a second, as above.
+    static func cadence(duration: TimeInterval, length: CGFloat, scale: CGFloat, showsTimes: Bool) -> TimeInterval? {
+        let interval = ProgressCadence.interval(duration: duration, length: length, scale: scale, showsTimes: showsTimes)
+        #if os(macOS)
+        return max(interval ?? 0, platformInterval)
+        #else
+        return interval
+        #endif
+    }
+
     /// How far through, from 0 to 1. A length or time that isn't a real number, as a broken
     /// file or a stream can report, counts as the start.
     static func fraction(_ time: TimeInterval, of duration: TimeInterval) -> Double {

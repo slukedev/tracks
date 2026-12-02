@@ -136,7 +136,10 @@ extension AppModel {
         let playing = speaker.nowPlaying
         let title = playing?.title ?? ""
         let artist = playing?.artist ?? ""
-        let artwork = playing?.artworkID.flatMap { id in yourMusic.servers.tracksideClient(for: serverID)?.artworkURL(id: id).absoluteString }
+        var artwork = playing?.artworkID.flatMap { id in yourMusic.servers.tracksideClient(for: serverID)?.artworkURL(id: id).absoluteString }
+        #if DEBUG
+        if serverID == SpeakerPlayerDemo.serverID { artwork = playing?.artworkID.flatMap(SpeakerPlayerDemo.artworkURL) }
+        #endif
         return PlayerTrack(
             id: "speaker.\(serverID).\(speaker.id).\(playing?.itemID ?? SongIdentity.key(title: title, artistName: artist))",
             title: title,

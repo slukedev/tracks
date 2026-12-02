@@ -253,7 +253,7 @@ final class NearbyDevices {
         let first = Self.sampleSongs[0]
         devices = [Device(id: "sample", name: other.name, platform: other.platform, kindName: other.kind, state: NearbyState(
             title: first.title, artist: first.artist, album: first.album, artworkURL: Self.sampleCover(0),
-            isPlaying: mode != "paused", position: 84, duration: first.duration, speakers: speakers
+            isPlaying: mode != "paused", position: 84, duration: first.duration, upNext: Array(Self.sampleSongs.dropFirst()), speakers: speakers
         ), remoteVersion: NearbyMessage.remoteVersion)]
         let leaves = UserDefaults.standard.double(forKey: "TracksNearbyDemoLeaves")
         if leaves > 0 {
