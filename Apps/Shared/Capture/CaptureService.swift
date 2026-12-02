@@ -267,6 +267,12 @@ public final class CaptureService {
         }
     }
 
+    /// Sends what's owed to Last.fm soon: after History lets go of plays it held back while
+    /// their delete could be undone.
+    func sendScrobbles() {
+        scrobbleSoon()
+    }
+
     /// Sends what's owed to Last.fm without holding up the next observation: a slow request
     /// would otherwise start the next song's listening clock late. After every observation,
     /// not only a capture, since one can release a play held until enough of it was heard.

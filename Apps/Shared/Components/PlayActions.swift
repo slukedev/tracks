@@ -6,8 +6,6 @@ import TracksCore
 /// Delete.
 struct PlayActions: View {
     let capture: Capture
-    /// Whether Delete is offered: by default, not on sample data.
-    var canDelete: Bool?
     var onDelete: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(PlayerModel.self) private var player
@@ -15,9 +13,8 @@ struct PlayActions: View {
     @Environment(\.openPlayRoute) private var openPlayRoute
     private var playback = CapturePlayback()
 
-    init(capture: Capture, canDelete: Bool? = nil, onDelete: @escaping () -> Void) {
+    init(capture: Capture, onDelete: @escaping () -> Void) {
         self.capture = capture
-        self.canDelete = canDelete
         self.onDelete = onDelete
     }
 
@@ -42,8 +39,6 @@ struct PlayActions: View {
                     if let url = URL(string: "https://music.apple.com/song/\(capture.songID)") { openURL(url) }
                 })
             }
-        }
-        if canDelete ?? !model.isShowingSampleData {
             actions.trailing.append(SongMenuButton(title: "Delete…", systemImage: "trash", role: .destructive, action: onDelete))
         }
         return actions

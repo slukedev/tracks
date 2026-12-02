@@ -17,76 +17,121 @@ struct HistoryScreen: View {
     @State private var limit = HistoryPage.size
     @State private var pendingDelete: Capture?
     @State private var isScrobbling = false
-    @State private var editMode = EditMode.inactive
+    @State private var editMode = LaunchScene.historySelects ? EditMode.active : .inactive
     @State private var selection = Set<PersistentIdentifier>()
-    @State private var deletion = HistoryDeletion<PersistentIdentifier>()
-    @State private var deletedCount = 0
+    /// Made once the store is there to delete from.
+    @State private var deletes: HistoryDeleteSession?
+    @AccessibilityFocusState private var isUndoFocused: Bool
     /// Written last when Settings connects or disconnects Last.fm, so the rows follow it.
     @AppStorage(LastFMSessionStore.usernameDefaultsKey, store: CaptureSettings.sharedDefaults)
     private var lastFMUsername: String?
     private var sources = SourceScopeSetting()
 
     var body: some View {
-        HistoryList(
+        list
+            .environment(\.editMode, $editMode)
+            .sourceScopeSubtitle(sources.scope)
+            .tabRoot("History", showsSettings: !editMode.isEditing) {
+                if editMode.isEditing {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Done", role: .confirm) { endSelecting() }
+                    }
+                } else {
+                    ToolbarItem(placement: .primaryAction) { optionsMenu }
+                        .visibilityPriority(.high)
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Select") { withAnimation(motion) { editMode = .active } }
+                    }
+                }
+            }
+            .toolbar {
+                if editMode.isEditing {
+                    selectionBar
+                }
+            }
+            .toolbar(editMode.isEditing ? .hidden : .automatic, for: .tabBar)
+            .safeAreaInset(edge: .bottom) {
+                if let deletes, deletes.canUndo, !editMode.isEditing {
+                    UndoDeleteBar(count: deletes.count, includesScrobbled: deletes.includesScrobbled) {
+                        withAnimation(motion) { deletes.undo() }
+                    }
+                    .accessibilityFocused($isUndoFocused)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(motion, value: deletes?.deletion.generation)
+            .deleteConfirmation(for: $pendingDelete, delete: { delete([$0]) })
+            .alert(
+                "Couldn't Delete",
+                isPresented: Binding(get: { deletes?.failedCount != nil }, set: { if !$0 { deletes?.failedCount = nil } }),
+                actions: { Button("OK") {} },
+                message: { Text(Self.failure(deletes?.failedCount ?? 0)) }
+            )
+            // A different filter or order starts again from the top.
+            .onChange(of: filter) { limit = HistoryPage.size }
+            .onChange(of: sort) { limit = HistoryPage.size }
+            .onChange(of: sources.scope) { limit = HistoryPage.size }
+            .onChange(of: lastFMUsername, initial: true) {
+                isScrobbling = LastFMSessionStore.current != nil
+            }
+            .onAppear {
+                guard deletes == nil, let store = model.store else { return }
+                let capture = model.capture
+                // Plays held back from Last.fm while undoable go once they're back.
+                deletes = HistoryDeleteSession(store: store, released: { capture?.sendScrobbles() })
+                showLaunchState(in: store)
+            }
+            // Control Center, a call's banner or the app switcher leave the offer up; only
+            // the background, where the app may be quit, ends it.
+            .onChange(of: scenePhase) { deletes?.appChanged(to: HistoryDeleteSession.AppState(scenePhase)) }
+            .onDisappear { deletes?.commit() }
+    }
+
+    @ViewBuilder
+    private var list: some View {
+        let options = HistoryListOptions(
             filter: filter,
             sort: sort,
             source: sources.scope,
             limit: limit,
             isScrobbling: isScrobbling,
-            isSelecting: editMode.isEditing,
-            deletion: deletion,
-            selection: $selection,
-            pendingDelete: $pendingDelete,
-            loadMore: { limit += HistoryPage.size }
+            canDelete: canDelete,
+            pending: deletes?.deletion.pending ?? [],
+            deletions: deletes?.deletion.generation ?? 0
         )
-        .environment(\.editMode, $editMode)
-        .sourceScopeSubtitle(sources.scope)
-        .tabRoot("History", showsSettings: !editMode.isEditing) {
-            if editMode.isEditing {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Done", role: .confirm) { endSelecting() }
-                }
-            } else {
-                ToolbarItem(placement: .primaryAction) { optionsMenu }
-                    .visibilityPriority(.high)
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Select") { withAnimation(motion) { editMode = .active } }
-                }
+        if sort.isByDay {
+            DatedHistory(options: options, selection: $selection, pendingDelete: $pendingDelete, loadMore: loadMore)
+        } else {
+            SortedHistory(options: options, selection: $selection, pendingDelete: $pendingDelete, loadMore: loadMore)
+        }
+    }
+
+    /// `-TracksHistoryUndo` and `-TracksHistorySelect`, for screenshots.
+    private func showLaunchState(in store: TracksStore) {
+        let newest = LaunchScene.historySelects ? 2 : LaunchScene.historyUndo ?? 0
+        guard newest > 0 else { return }
+        var descriptor = FetchDescriptor<Capture>(sortBy: sort.descriptors)
+        descriptor.fetchLimit = newest
+        let plays = (try? store.context.fetch(descriptor)) ?? []
+        let ids = Set(plays.map(\.persistentModelID))
+        if LaunchScene.historySelects {
+            selection = ids
+        } else {
+            // Sample plays are never scrobbled: one is, here, to show the Last.fm note.
+            if model.isShowingSampleData, let first = plays.first {
+                first.scrobbledAt = first.capturedAt
             }
+            delete(ids)
         }
-        .toolbar {
-            if editMode.isEditing {
-                selectionBar
-            }
-        }
-        .toolbar(editMode.isEditing ? .hidden : .automatic, for: .tabBar)
-        .safeAreaInset(edge: .bottom) {
-            if !deletion.pending.isEmpty, !editMode.isEditing {
-                UndoDeleteBar(count: deletedCount) {
-                    withAnimation(motion) { _ = deletion.undo() }
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .animation(motion, value: deletion.generation)
-        .deleteConfirmation(for: $pendingDelete, delete: { delete([$0]) })
-        // A different filter or order starts again from the top.
-        .onChange(of: filter) { limit = HistoryPage.size }
-        .onChange(of: sort) { limit = HistoryPage.size }
-        .onChange(of: sources.scope) { limit = HistoryPage.size }
-        .onChange(of: lastFMUsername, initial: true) {
-            isScrobbling = LastFMSessionStore.current != nil
-        }
-        // The Undo offer lasts a few seconds, then the store loses the plays.
-        .task(id: deletion.generation) {
-            guard !deletion.pending.isEmpty else { return }
-            // Long enough to read and reach, longer when VoiceOver has to get there.
-            try? await Task.sleep(for: .seconds(voiceOverEnabled ? 20 : 8))
-            guard !Task.isCancelled else { return }
-            withAnimation(motion) { commitDeletion() }
-        }
-        .onChange(of: scenePhase) { if scenePhase != .active { commitDeletion() } }
-        .onDisappear(perform: commitDeletion)
+    }
+
+    private func loadMore() {
+        limit += HistoryPage.size
+    }
+
+    /// Sample data isn't yours to delete.
+    private var canDelete: Bool {
+        !model.isShowingSampleData
     }
 
     private var motion: Animation? {
@@ -97,20 +142,25 @@ struct HistoryScreen: View {
         filter != .all || sources.scope != .all
     }
 
+    /// The chosen order shows its direction under its name ("Title", "A to Z"), which
+    /// VoiceOver reads too: a menu doesn't say which item is selected.
     private var optionsMenu: some View {
         Menu("Sort and Filter", systemImage: isFiltered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease") {
             Section("Sort By") {
                 ForEach(HistorySort.Field.allCases, id: \.self) { field in
+                    let isChosen = field == sort.field
                     Button {
                         sort = sort.choosing(field)
                     } label: {
-                        if field == sort.field {
+                        if isChosen {
                             Label(field.title, systemImage: sort.order == field.firstOrder ? "chevron.down" : "chevron.up")
+                            Text(field.direction(sort.order))
                         } else {
                             Text(field.title)
                         }
                     }
-                    .accessibilityAddTraits(field == sort.field ? .isSelected : [])
+                    .accessibilityLabel(isChosen ? Text("Sorted by \(Text(field.title)), \(Text(field.direction(sort.order)))") : Text(field.title))
+                    .accessibilityHint(isChosen ? Text("Reverses the order.") : Text(""))
                 }
             }
             Picker("Show", selection: $filter) {
@@ -135,15 +185,17 @@ struct HistoryScreen: View {
     @ToolbarContentBuilder
     private var selectionBar: some ToolbarContent {
         ToolbarItem(placement: .bottomBar) {
-            SelectionPlayMenu(ids: selection)
+            SelectionPlayMenu(ids: selection, sort: sort)
         }
-        ToolbarSpacer(.flexible, placement: .bottomBar)
-        ToolbarItem(placement: .bottomBar) {
-            Button("Delete", systemImage: "trash", role: .destructive) {
-                delete(selection)
-                endSelecting()
+        if canDelete {
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    delete(selection)
+                    endSelecting()
+                }
+                .disabled(selection.isEmpty)
             }
-            .disabled(selection.isEmpty)
         }
     }
 
@@ -156,26 +208,44 @@ struct HistoryScreen: View {
 
     /// Takes the plays out of the list now; the store loses them once Undo has gone.
     private func delete(_ ids: Set<PersistentIdentifier>) {
-        guard !ids.isEmpty else { return }
-        let committed = withAnimation(motion) { deletion.delete(ids) }
-        deletedCount = deletion.pending.count
-        try? model.store?.deletePlays(committed)
-        AccessibilityNotification.Announcement(AttributedString(localized: "^[\(deletedCount) play](inflect: true) deleted")).post()
+        guard let deletes, !ids.isEmpty else { return }
+        let generation = deletes.deletion.generation
+        withAnimation(motion) {
+            deletes.delete(ids, undoFor: .seconds(voiceOverEnabled ? 20 : 8))
+        }
+        guard deletes.deletion.generation != generation, deletes.canUndo else { return }
+        AccessibilityNotification.Announcement(AttributedString(localized: "^[\(deletes.count) play](inflect: true) deleted. Undo is at the bottom of the screen.")).post()
+        // Once the bar is there to take it.
+        Task { @MainActor in isUndoFocused = true }
     }
 
-    private func commitDeletion() {
-        try? model.store?.deletePlays(deletion.commit())
+    private static func failure(_ count: Int) -> LocalizedStringResource {
+        count == 1
+            ? "This play couldn't be deleted, so it's still in History."
+            : "These \(count) plays couldn't be deleted, so they're still in History."
+    }
+}
+
+extension HistoryDeleteSession.AppState {
+    init(_ phase: ScenePhase) {
+        self = switch phase {
+        case .active: .active
+        case .background: .background
+        default: .inactive
+        }
     }
 }
 
 /// Play, Play Next and Play Last for the selected plays, in the list's order.
 private struct SelectionPlayMenu: View {
     let ids: Set<PersistentIdentifier>
+    let sort: HistorySort
     @Environment(\.modelContext) private var context
     private var playback = CapturePlayback()
 
-    init(ids: Set<PersistentIdentifier>) {
+    init(ids: Set<PersistentIdentifier>, sort: HistorySort) {
         self.ids = ids
+        self.sort = sort
     }
 
     var body: some View {
@@ -189,12 +259,12 @@ private struct SelectionPlayMenu: View {
         .disabled(ids.isEmpty)
     }
 
-    /// Read from the store when acted on, newest first.
+    /// Read from the store when acted on, in the order the list shows them.
     private var captures: [Capture] {
         let chosen = Array(ids)
         let found = (try? context.fetch(FetchDescriptor<Capture>(
             predicate: #Predicate { chosen.contains($0.persistentModelID) },
-            sortBy: [SortDescriptor(\.capturedAt, order: .reverse)]
+            sortBy: sort.descriptors
         ))) ?? []
         return playback.canPlay(found) ? found : []
     }
@@ -204,21 +274,36 @@ private struct SelectionPlayMenu: View {
 /// be taken back.
 private struct UndoDeleteBar: View {
     let count: Int
+    /// Deleting here doesn't take them off Last.fm, which the single delete's dialog says too.
+    let includesScrobbled: Bool
     let undo: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// Half the bar's least height: a capsule on one line, rounded corners once it grows.
+    private static let cornerRadius = (Design.Control.minimumTarget + Design.Spacing.small) / 2
 
     var body: some View {
         HStack(spacing: Design.Spacing.medium) {
-            Text("^[\(count) Play](inflect: true) Deleted")
-                .font(.subheadline)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("^[\(count) Play](inflect: true) Deleted")
+                    .font(.subheadline)
+                if includesScrobbled {
+                    Text("Scrobbles already sent stay on Last.fm.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            // Whole at the largest sizes, where a line holds a word or two.
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button("Undo", action: undo)
                 .font(.subheadline.weight(.semibold))
                 .buttonStyle(.borderless)
         }
         .padding(.horizontal, Design.Spacing.large)
+        .padding(.vertical, Design.Spacing.small)
         .frame(minHeight: Design.Control.minimumTarget + Design.Spacing.small)
-        .glassEffect(.regular, in: .capsule)
+        .glassEffect(.regular, in: .rect(cornerRadius: Self.cornerRadius))
         .padding(.horizontal, Design.Margin.page)
         .padding(.bottom, Design.Spacing.small)
         .accessibilityElement(children: .contain)
@@ -239,23 +324,104 @@ extension HistorySort.Field {
         case .source: "Source"
         }
     }
+
+    /// Which way `order` runs, in the field's own words.
+    func direction(_ order: SortOrder) -> LocalizedStringKey {
+        switch (self, order) {
+        case (.played, .reverse): "Newest First"
+        case (.played, .forward): "Oldest First"
+        case (.source, .forward): "Ascending"
+        case (.source, .reverse): "Descending"
+        case (_, .forward): "A to Z"
+        case (_, .reverse): "Z to A"
+        }
+    }
 }
 
-/// The list itself, whose query is rebuilt when the filter, order or page count changes.
+/// What a history list shows, the same whichever way it reads its plays.
+private struct HistoryListOptions {
+    var filter: HistoryFilter
+    var sort: HistorySort
+    var source: SourceScope
+    var limit: Int
+    var isScrobbling: Bool
+    var canDelete: Bool
+    /// Plays waiting on Undo, left out of the list.
+    var pending: Set<PersistentIdentifier>
+    var deletions: Int
+
+    var descriptor: FetchDescriptor<Capture> {
+        filter.descriptor(sortBy: sort.descriptors, source: source, limit: limit)
+    }
+}
+
+/// Newest or oldest first, read by a query: the store's date index makes a page cheap, and a
+/// song that just finished slides in at the top.
+private struct DatedHistory: View {
+    let options: HistoryListOptions
+    @Binding var selection: Set<PersistentIdentifier>
+    @Binding var pendingDelete: Capture?
+    let loadMore: () -> Void
+    @Query private var captures: [Capture]
+
+    init(options: HistoryListOptions, selection: Binding<Set<PersistentIdentifier>>, pendingDelete: Binding<Capture?>, loadMore: @escaping () -> Void) {
+        self.options = options
+        _selection = selection
+        _pendingDelete = pendingDelete
+        self.loadMore = loadMore
+        _captures = Query(options.descriptor, animation: .default)
+    }
+
+    var body: some View {
+        HistoryList(captures: captures, isLoaded: true, revision: 0, options: options, selection: $selection, pendingDelete: $pendingDelete, loadMore: loadMore)
+    }
+}
+
+/// By title, artist, album or source, which the store has no index for: each page is sorted
+/// and read off the main actor, so a long history never holds up scrolling.
+private struct SortedHistory: View {
+    let options: HistoryListOptions
+    @Binding var selection: Set<PersistentIdentifier>
+    @Binding var pendingDelete: Capture?
+    let loadMore: () -> Void
+    @Environment(\.modelContext) private var context
+    @State private var captures: [Capture] = []
+    @State private var loads = 0
+    @State private var storeChanges = 0
+
+    private struct LoadKey: Equatable {
+        var filter: HistoryFilter
+        var sort: HistorySort
+        var source: SourceScope
+        var limit: Int
+        var storeChanges: Int
+    }
+
+    var body: some View {
+        HistoryList(captures: captures, isLoaded: loads > 0, revision: loads, options: options, selection: $selection, pendingDelete: $pendingDelete, loadMore: loadMore)
+            .onStoreChange(of: context) { storeChanges += 1 }
+            .task(id: LoadKey(filter: options.filter, sort: options.sort, source: options.source, limit: options.limit, storeChanges: storeChanges)) {
+                guard let ids = try? await HistoryPages.identifiers(options.descriptor, in: context.container),
+                      !Task.isCancelled
+                else { return }
+                captures = (try? HistoryPages.plays(ids, reusing: captures, in: context)) ?? []
+                loads += 1
+            }
+    }
+}
+
+/// The list itself, given a page of plays.
 private struct HistoryList: View {
-    let filter: HistoryFilter
-    let sort: HistorySort
-    let source: SourceScope
-    let limit: Int
-    let isScrobbling: Bool
-    let isSelecting: Bool
-    let deletion: HistoryDeletion<PersistentIdentifier>
+    let captures: [Capture]
+    /// Whether the first page has been read, before which an empty list isn't news.
+    let isLoaded: Bool
+    /// Bumped by each read that may have changed rows in place.
+    let revision: Int
+    let options: HistoryListOptions
     @Binding var selection: Set<PersistentIdentifier>
     @Binding var pendingDelete: Capture?
     let loadMore: () -> Void
 
-    /// Animated, so a song that just finished slides in at the top.
-    @Query private var captures: [Capture]
     /// The list's sections, grouped once per change rather than on every render.
     @State private var groupedDays = Memo<HistoryDaysKey, [HistoryDay]>()
     /// How many plays the oldest day on the page has in all, counted off the main actor.
@@ -267,29 +433,26 @@ private struct HistoryList: View {
     private var playback = CapturePlayback()
 
     init(
-        filter: HistoryFilter,
-        sort: HistorySort,
-        source: SourceScope,
-        limit: Int,
-        isScrobbling: Bool,
-        isSelecting: Bool,
-        deletion: HistoryDeletion<PersistentIdentifier>,
+        captures: [Capture],
+        isLoaded: Bool,
+        revision: Int,
+        options: HistoryListOptions,
         selection: Binding<Set<PersistentIdentifier>>,
         pendingDelete: Binding<Capture?>,
         loadMore: @escaping () -> Void
     ) {
-        self.filter = filter
-        self.sort = sort
-        self.source = source
-        self.limit = limit
-        self.isScrobbling = isScrobbling
-        self.isSelecting = isSelecting
-        self.deletion = deletion
+        self.captures = captures
+        self.isLoaded = isLoaded
+        self.revision = revision
+        self.options = options
         _selection = selection
         _pendingDelete = pendingDelete
         self.loadMore = loadMore
-        _captures = Query(filter.descriptor(sortBy: sort.descriptors, source: source, limit: limit), animation: .default)
     }
+
+    private var filter: HistoryFilter { options.filter }
+    private var source: SourceScope { options.source }
+    private var sort: HistorySort { options.sort }
 
     var body: some View {
         List(selection: $selection) {
@@ -304,11 +467,22 @@ private struct HistoryList: View {
                     }
                 }
             }
+            // The next page is read as this comes into view: a row of its own, so it works
+            // while selecting and when the last play read is one waiting on Undo. A new page
+            // makes it new, so it asks again if it's still on screen.
+            if hasMore {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden)
+                    .selectionDisabled()
+                    .id(options.limit)
+                    .onAppear(perform: loadMore)
+            }
         }
         .listStyle(.plain)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .overlay {
-            if days.isEmpty {
+            if isLoaded, days.isEmpty, !hasMore {
                 if filter == .all, source != .all {
                     ContentUnavailableView("Nothing from \(Text(source.title))", systemImage: source.symbol)
                 } else if filter == .all {
@@ -346,7 +520,7 @@ private struct HistoryList: View {
 
     private func row(_ capture: Capture) -> some View {
         NavigationLink(value: Route.song(SongIdentity.key(title: capture.title, artistName: capture.artistName))) {
-            CaptureRow(capture: capture, showsScrobbleState: isScrobbling, showsDate: !sort.isByDay)
+            CaptureRow(capture: capture, showsScrobbleState: options.isScrobbling, showsDate: !sort.isByDay)
         }
         .navigationLinkIndicatorVisibility(.hidden)
         .swipeActions(edge: .leading) {
@@ -362,44 +536,29 @@ private struct HistoryList: View {
             }
         }
         .swipeActions(edge: .trailing) {
-            // Not `role: .destructive`: that removes the row the moment it's tapped, before
-            // the confirmation, and the list then no longer matches what it was given.
-            Button("Delete", systemImage: "trash") {
-                pendingDelete = capture
-            }
-            .tint(.red)
-        }
-        .contextMenu { PlayActions(capture: capture, canDelete: true, onDelete: { pendingDelete = capture }) }
-        .onAppear {
-            if hasMore, !isSelecting, capture.persistentModelID == captures.last?.persistentModelID {
-                loadMore()
+            if options.canDelete {
+                // Not `role: .destructive`: that removes the row the moment it's tapped, before
+                // the confirmation, and the list then no longer matches what it was given.
+                Button("Delete", systemImage: "trash") {
+                    pendingDelete = capture
+                }
+                .tint(.red)
             }
         }
+        .contextMenu { PlayActions(capture: capture, onDelete: { pendingDelete = capture }) }
     }
 
     /// Whether the page is full, so there may be older plays still to read.
     private var hasMore: Bool {
-        captures.count >= limit
+        HistoryPages.hasMore(read: captures.count, limit: options.limit)
     }
 
     /// The plays not waiting on Undo, by day, or as one run in any other order. Worked out in
-    /// the same pass as the query it comes from, so a deleted play is never drawn from a
+    /// the same pass as the read it comes from, so a deleted play is never drawn from a
     /// stale copy.
     private var days: [HistoryDay] {
         groupedDays.value(for: daysKey) {
-            let shown = deletion.pending.isEmpty ? captures : captures.filter { !deletion.hides($0.persistentModelID) }
-            guard sort.isByDay else {
-                return shown.isEmpty ? [] : [HistoryDay(day: .distantPast, captures: shown, count: shown.count)]
-            }
-            var days = HistoryDay.group(shown)
-            if hasMore, let oldestDay, days.last?.day == oldestDay.day {
-                // Plays waiting on Undo are still in the store's count.
-                let waiting = deletion.pending.isEmpty ? 0 : captures.count {
-                    deletion.hides($0.persistentModelID) && Calendar.current.isDate($0.capturedAt, inSameDayAs: oldestDay.day)
-                }
-                days[days.count - 1].count = oldestDay.count - waiting
-            }
-            return days
+            HistoryDay.sections(of: captures, hiding: options.pending, byDay: sort.isByDay, hasMore: hasMore, oldestDay: oldestDay)
         }
     }
 
@@ -409,18 +568,19 @@ private struct HistoryList: View {
         return OldestDayKey(day: Calendar.current.startOfDay(for: last.capturedAt), storeChanges: storeChanges, filter: filter, source: source)
     }
 
-    /// What the sections depend on, cheap to compare: the query's size and ends rather
-    /// than every row, plus the store's saves for changes in place.
+    /// What the sections depend on, cheap to compare: the page's size and ends rather than
+    /// every row, plus the store's saves for changes in place.
     private var daysKey: HistoryDaysKey {
         HistoryDaysKey(
             count: captures.count,
             newest: captures.first?.persistentModelID,
             oldest: captures.last?.persistentModelID,
             storeChanges: storeChanges,
+            revision: revision,
             filter: filter,
             source: source,
             sort: sort,
-            deletions: deletion.generation,
+            deletions: options.deletions,
             oldestDayCount: oldestDay?.count
         )
     }
@@ -444,36 +604,12 @@ struct HistoryDaysKey: Equatable {
     var newest: PersistentIdentifier?
     var oldest: PersistentIdentifier?
     var storeChanges: Int
+    var revision: Int
     var filter: HistoryFilter
     var source: SourceScope
     var sort: HistorySort
     var deletions: Int
     var oldestDayCount: Int?
-}
-
-/// One day's plays, newest first.
-struct HistoryDay {
-    let day: Date
-    var captures: [Capture]
-    /// How many plays the day has in all, which for the last day on a page can be more than
-    /// are loaded.
-    var count: Int
-
-    /// Groups plays that are already newest first by the day they were played.
-    static func group(_ captures: [Capture], calendar: Calendar = .current) -> [HistoryDay] {
-        var groups: [HistoryDay] = []
-        var days = CalendarUnitCursor(calendar: calendar, unit: .day)
-        for capture in captures {
-            let day = days.start(of: capture.capturedAt) ?? calendar.startOfDay(for: capture.capturedAt)
-            if groups.last?.day == day {
-                groups[groups.count - 1].captures.append(capture)
-                groups[groups.count - 1].count += 1
-            } else {
-                groups.append(HistoryDay(day: day, captures: [capture], count: 1))
-            }
-        }
-        return groups
-    }
 }
 
 /// A day's name and how many songs it had, at the size Music sets a list's section headers.

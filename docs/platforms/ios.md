@@ -63,8 +63,10 @@ See [README.md](README.md) for the legend and how to keep this current.
   drop the day headings.
 - Filters: All Songs, Radio, On Demand, Recovered, From Last.fm; and by source.
 - Swipe to delete, and a context menu with the song's actions.
-- Select: pick several plays to play, add to the queue or delete. Deleted plays leave the
-  list at once and an Undo bar keeps them for 8 seconds (20 with VoiceOver).
+- Select: pick several plays to play (in the list's order), add to the queue or delete.
+  Deleted plays leave the list at once and an Undo bar keeps them for 8 seconds (20 with
+  VoiceOver), or until Tracks goes to the background. Until then they aren't scrobbled.
+- Sorted by anything but date, each page is sorted off the main thread.
 
 ### Detail pages
 
