@@ -1,5 +1,4 @@
 import SwiftUI
-import Combine
 import SwiftData
 import Observation
 import TracksCore
@@ -451,26 +450,23 @@ extension View {
 private struct StoreChanges: ViewModifier {
     let context: ModelContext
     let action: () -> Void
-
-    /// Changes seen, so each starts the task below again.
-    @State private var seen = 0
     @State private var lastAction = LastAction()
 
     private static let spacing: Duration = .milliseconds(500)
 
     func body(content: Content) -> some View {
+        // Counted for the whole app, so a page waiting in a stack still sees the saves made
+        // while it was hidden, and acts on them as it comes back.
+        let seen = StoreSaves.shared.changes(of: context.container)
         content
-            // Any context on the store, since capture and the queues save in the store's writer.
-            .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: DispatchQueue.main)) { note in
-                guard let saver = note.object as? ModelContext, saver.container === context.container else { return }
-                seen &+= 1
-            }
-            .onReceive(NotificationCenter.default.publisher(for: SyncReconciler.didReconcileNotification).receive(on: DispatchQueue.main)) { _ in
-                seen &+= 1
-            }
             .task(id: seen) {
+                // The changes before the page opened are already in it.
+                guard let handled = lastAction.handled else {
+                    lastAction.handled = seen
+                    return
+                }
                 // Already acted on: the page coming back on screen runs this again.
-                guard seen != lastAction.handled else { return }
+                guard seen != handled else { return }
                 // A later change cancels this and waits for the same moment, so a burst can't
                 // keep putting it off.
                 if let last = lastAction.at {
@@ -486,6 +482,35 @@ private struct StoreChanges: ViewModifier {
     /// A box, so noting the time doesn't itself update the view.
     private final class LastAction {
         var at: ContinuousClock.Instant?
-        var handled = 0
+        var handled: Int?
+    }
+}
+
+/// Saves to each store, by any context on it (capture and the queues save in the store's
+/// writer), and batches of synced changes folded in. One listener for the app, rather than
+/// one per page.
+@Observable
+private final class StoreSaves {
+    static let shared = StoreSaves()
+
+    private var saves: [ObjectIdentifier: Int] = [:]
+    private var reconciles = 0
+
+    private init() {
+        Task { [weak self] in
+            for await note in NotificationCenter.default.notifications(named: ModelContext.didSave) {
+                guard let container = (note.object as? ModelContext)?.container else { continue }
+                self?.saves[ObjectIdentifier(container), default: 0] &+= 1
+            }
+        }
+        Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: SyncReconciler.didReconcileNotification) {
+                self?.reconciles &+= 1
+            }
+        }
+    }
+
+    func changes(of container: ModelContainer) -> Int {
+        saves[ObjectIdentifier(container), default: 0] &+ reconciles
     }
 }

@@ -66,16 +66,14 @@ struct LibraryPlayButtons: View {
         layout {
             if let play {
                 Button {
-                    taps += 1
-                    play()
+                    start(play)
                 } label: {
                     Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }
             }
             if let shuffle {
                 Button {
-                    taps += 1
-                    shuffle()
+                    start(shuffle)
                 } label: {
                     Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity)
                 }
@@ -90,6 +88,15 @@ struct LibraryPlayButtons: View {
         .sensoryFeedback(Design.Haptic.start, trigger: taps)
         #endif
     }
+
+    #if os(iOS)
+    /// The tap is felt and the button shown pressed this frame; the queue, which can take a
+    /// moment to build for a big library, the next.
+    private func start(_ action: @escaping () -> Void) {
+        taps += 1
+        Task { action() }
+    }
+    #endif
 }
 
 // MARK: - Tiles

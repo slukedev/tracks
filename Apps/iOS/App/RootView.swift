@@ -54,12 +54,12 @@ struct RootView: View {
             TabView(selection: $selection) {
                 ForEach(tabOrder, id: \.self) { tab in
                     Tab(tab.title, systemImage: tab.symbol, value: tab) {
-                        stack(for: tab, navigator: navigator)
+                        stack(for: tab, navigator: navigator).tracksTabOnScreen()
                     }
                 }
                 // At the bar's far end, on its own, as in Music.
                 Tab(value: AppTab.search, role: .search) {
-                    stack(for: .search, navigator: navigator)
+                    stack(for: .search, navigator: navigator).tracksTabOnScreen()
                 }
             }
             .tabBarMinimizeBehavior(.onScrollDown)

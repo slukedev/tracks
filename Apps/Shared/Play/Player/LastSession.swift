@@ -62,7 +62,7 @@ extension PlayContext.Kind {
 }
 
 /// Keeps ``LastSession`` in a file of its own in Application Support, beside nothing else.
-enum LastSessionStore {
+nonisolated enum LastSessionStore {
     /// Whether Tracks opens on the song left paused. On by default.
     static let resumesKey = "playResumesLastSession"
     /// How long it waits for you. See ``ResumeWindow``.
@@ -80,29 +80,31 @@ enum LastSessionStore {
         URL.applicationSupportDirectory.appending(path: "Last Session.json")
     }
 
+    /// Writes the session, or removes the file for none. A long queue of songs, each with its
+    /// artwork, is slow to encode, so this runs off the main actor, through ``writer()``.
     static func save(_ session: LastSession?) {
         guard let session else {
             try? FileManager.default.removeItem(at: url)
             return
         }
-        guard let data = try? JSONEncoder().encode(session) else { return }
-        write(data)
-    }
-
-    /// A long queue of songs, each with its artwork, is slow to encode: off the main actor
-    /// for the saves made while playing.
-    @concurrent
-    static func encoded(_ session: LastSession) async -> Data? {
-        try? JSONEncoder().encode(session)
-    }
-
-    static func write(_ data: Data) {
         do {
+            let data = try JSONEncoder().encode(session)
             try FileManager.default.createDirectory(at: URL.applicationSupportDirectory, withIntermediateDirectories: true)
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             // Losing a paused song is a small thing; the next save tries again.
         }
+    }
+
+    /// Saves each session kept, newest only, off the main actor.
+    static func writer() -> CoalescingWriter<LastSession?> {
+        CoalescingWriter(delay: .zero) { save($0) }
+    }
+
+    /// ``load(now:)``, off the main actor: it reads and decodes the whole queue.
+    @concurrent
+    static func loaded() async -> LastSession? {
+        load()
     }
 
     /// The session to open on, if the setting is on and it hasn't waited too long.

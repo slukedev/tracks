@@ -69,6 +69,8 @@ final class PlayerModel {
     /// thing played, so switching doesn't stop the music.
     @ObservationIgnored private var nextEngine: (any PlayerEngine)?
     @ObservationIgnored private let signalsStore: SignalsStore
+    /// Saves the signals off the main actor, a moment after a run of skips.
+    @ObservationIgnored private let signalsRecord: CoalescingWriter<ListeningSignals>
     /// How far the current song got, sampled while playing: at a song change the engine
     /// already reports the new song's time.
     @ObservationIgnored private var lastSample: (trackID: String, time: TimeInterval)?
@@ -120,6 +122,7 @@ final class PlayerModel {
         self.engine = engine
         self.isDemo = isDemo
         self.signalsStore = signalsStore
+        signalsRecord = CoalescingWriter(delay: .seconds(2)) { signalsStore.save($0) }
         var signals = signalsStore.load()
         signals.blocked = CaptureSettings().blockedArtists
         self.signals = signals
@@ -882,7 +885,7 @@ final class PlayerModel {
 
     func setSuggestLess(_ songIdentity: String, _ isOn: Bool) {
         signals.setSuggestLess(songIdentity, isOn)
-        signalsStore.save(signals)
+        signalsRecord.keep(signals)
         // A live mix hears it at once, as a skip of that artist.
         if isOn, picksLive {
             live?.noteSkipped(songIdentity)
@@ -897,7 +900,7 @@ final class PlayerModel {
         let blocked = signals.blocked
         signals = ListeningSignals()
         signals.blocked = blocked
-        signalsStore.save(signals)
+        signalsRecord.keep(signals)
     }
 
     // MARK: - Blocked artists
@@ -1149,12 +1152,16 @@ final class PlayerModel {
     /// Opens on the song that was on when Tracks last closed, paused where it was left, if
     /// Settings keeps it and it hasn't waited longer than Settings says to.
     func restoreLastSession() {
-        guard !isDemo, current == nil, var session = LastSessionStore.load(),
-              session.isMixed || session.isYourMusic == (engine is LocalPlayerEngine)
-        else { return }
-        session.time = ResumePoint.time(leftAt: session.time, duration: session.tracks.first?.duration)
-        waitingSession = session
-        engineChanged()
+        guard !isDemo else { return }
+        Task {
+            // Something started while it was read takes its place.
+            guard var session = await LastSessionStore.loaded(), current == nil, waitingSession == nil,
+                  session.isMixed || session.isYourMusic == (engine is LocalPlayerEngine)
+            else { return }
+            session.time = ResumePoint.time(leftAt: session.time, duration: session.tracks.first?.duration)
+            waitingSession = session
+            engineChanged()
+        }
     }
 
     /// Plays the song left paused, from where it was, or a later song of its queue.
@@ -1236,31 +1243,21 @@ final class PlayerModel {
         pendingSave = Task {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
-            saveCount += 1
-            let save = saveCount
-            guard let session = sessionToSave() else {
-                LastSessionStore.save(nil)
-                return
-            }
-            guard let data = await LastSessionStore.encoded(session),
-                  saveCount == save
-            else { return }
-            LastSessionStore.write(data)
+            sessionRecord.keep(sessionToSave())
         }
     }
 
-    /// Counts saves, so one encoded in the background can't overwrite a newer one.
-    @ObservationIgnored private var saveCount = 0
+    /// Encodes and writes the session off the main actor, newest only.
+    @ObservationIgnored private let sessionRecord = LastSessionStore.writer()
 
     /// Keeps what's on, and how far into it, for the next launch. The app calls this as it
-    /// goes to the background or quits, and it's written before this returns; the player
-    /// saves as songs change and pause.
+    /// goes to the background or quits, then ``PendingWrites/flushAll()`` writes it; the
+    /// player saves as songs change and pause.
     func saveSession() {
         guard !isDemo else { return }
         pendingSave?.cancel()
         pendingSave = nil
-        saveCount += 1
-        LastSessionStore.save(sessionToSave())
+        sessionRecord.keep(sessionToSave())
     }
 
     /// What to keep for the next launch. Nil for nothing, as after a station, which can't be
@@ -2044,7 +2041,7 @@ final class PlayerModel {
         isSkippingThrough = listen == .skipped
         guard listen == .skipped else { return }
         signals.recordSkip(of: track.songIdentity)
-        signalsStore.save(signals)
+        signalsRecord.keep(signals)
     }
 
     /// Samples the position once a second while playing, and checks the sleep timer. Stops
@@ -2130,8 +2127,9 @@ final class PlayerModel {
     }
 }
 
-/// Keeps ``ListeningSignals`` on this device, in the app's own defaults.
-struct SignalsStore {
+/// Keeps ``ListeningSignals`` on this device, in the app's own defaults. Saved off the main
+/// actor; `UserDefaults` is safe from any thread, though not marked `Sendable`.
+nonisolated struct SignalsStore: @unchecked Sendable {
     var defaults: UserDefaults = .standard
     static let key = "playListeningSignals"
 

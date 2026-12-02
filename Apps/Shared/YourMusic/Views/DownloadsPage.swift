@@ -29,13 +29,16 @@ private struct DownloadsList: View {
     @State private var confirmsFreeingUp = false
     /// The room left on this iPhone, read when the page opens and after anything's removed.
     @State private var freeBytes: Int64?
+    /// What's downloaded, sorted and counted off the main actor whenever it or your plays
+    /// change, rather than on every redraw. Nil until first worked out.
+    @State private var snapshot: DownloadsSnapshot?
 
     var body: some View {
         let downloads = music.downloads
-        // Each song as its file is, so a smaller copy isn't counted as lossless.
-        let songs = downloads.items.values.map { DownloadedSong(track: $0.keptTrack, bytes: $0.bytes, downloadedAt: $0.downloadedAt) }
-        let stats = DownloadReport.stats(songs, facts: feed.facts)
-        let unplayed = DownloadReport.unplayed(songs, facts: feed.facts)
+        let snapshot = snapshot ?? .empty
+        let songs = snapshot.songs
+        let stats = snapshot.stats
+        let unplayed = snapshot.unplayed
         let active = downloads.downloading
         let failed = downloads.failures.keys.sorted().compactMap { id in music.index.track(id: id).map { ($0, downloads.failures[id] ?? "") } }
         let incoming = music.getMore.incoming
@@ -72,10 +75,9 @@ private struct DownloadsList: View {
             // The music, as the library's pages have it: Play and Shuffle, then the albums or
             // songs in the order chosen.
             if !songs.isEmpty {
-                let sorted = DownloadReport.sorted(songs, by: order, facts: feed.facts)
                 Section {
                     let context = PlayContext(kind: .songs, title: String(localized: "Downloads"))
-                    let all = sorted.map(\.track)
+                    let all = snapshot.queue
                     LibraryPlayButtons {
                         player.play(.local(all), from: context)
                     } shuffle: {
@@ -88,12 +90,12 @@ private struct DownloadsList: View {
 
                 Section {
                     if showsSongs {
-                        ForEach(sorted) { song in
-                            songRow(song, in: sorted.map(\.track))
+                        ForEach(songs) { song in
+                            songRow(song, in: snapshot.queue)
                         }
                     } else {
-                        ForEach(albums(of: songs)) { album in
-                            albumRow(album)
+                        ForEach(snapshot.albums) { album in
+                            albumRow(album, bytes: snapshot.albumBytes[album.id] ?? 0)
                         }
                     }
                 }
@@ -113,7 +115,7 @@ private struct DownloadsList: View {
                             confirmsFreeingUp = true
                         } label: {
                             LabeledContent {
-                                Text(LocalFormat.bytes(unplayed.map(\.bytes).reduce(0, +)))
+                                Text(LocalFormat.bytes(snapshot.unplayedBytes))
                             } label: {
                                 Label("Free Up Space", systemImage: "leaf")
                             }
@@ -168,7 +170,7 @@ private struct DownloadsList: View {
             }
         }
         .overlay {
-            if songs.isEmpty, active.isEmpty, failed.isEmpty, incoming.isEmpty {
+            if self.snapshot != nil, songs.isEmpty, active.isEmpty, failed.isEmpty, incoming.isEmpty {
                 ContentUnavailableView(
                     "Nothing Downloaded",
                     systemImage: "arrow.down.circle",
@@ -181,6 +183,9 @@ private struct DownloadsList: View {
         .navigationTitle("Downloads")
         .onChange(of: allowsCellular) { music.downloads.cellularSettingChanged() }
         .task(id: downloads.items.count) { freeBytes = await Self.freeSpace() }
+        .task(id: DownloadsSnapshot.Key(items: downloads.itemsRevision, facts: feed.builtRevision, order: order)) {
+            self.snapshot = await DownloadsSnapshot.make(downloads.items, facts: feed.facts, order: order)
+        }
         // What Lidarr is fetching, as of now.
         .task { if lidarr.isSetUp { await lidarr.refreshActivity() } }
         .confirmationDialog("Remove All Downloads?", isPresented: $confirmsRemoveAll, titleVisibility: .visible) {
@@ -188,7 +193,7 @@ private struct DownloadsList: View {
         } message: {
             Text("They stay on your servers, to download again whenever you like.")
         }
-        .confirmationDialog("Free Up \(LocalFormat.bytes(unplayed.map(\.bytes).reduce(0, +)))?", isPresented: $confirmsFreeingUp, titleVisibility: .visible) {
+        .confirmationDialog("Free Up \(LocalFormat.bytes(snapshot.unplayedBytes))?", isPresented: $confirmsFreeingUp, titleVisibility: .visible) {
             Button("Remove ^[\(unplayed.count) Song](inflect: true)", role: .destructive) {
                 downloads.remove(Set(unplayed.map(\.id)))
             }
@@ -257,14 +262,14 @@ private struct DownloadsList: View {
         return "\(quality.label) · \(size)"
     }
 
-    private func albumRow(_ album: LocalAlbum) -> some View {
+    private func albumRow(_ album: LocalAlbum, bytes: Int64) -> some View {
         NavigationLink(value: PlayRoute.localAlbum(album.id)) {
             HStack(spacing: 12) {
                 LocalCover(artwork: album.artwork, seed: album.title, size: 56)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(album.displayTitle).lineLimit(1)
                     Text(album.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    Text("^[\(album.tracks.count) song](inflect: true) · \(LocalFormat.bytes(bytes(of: album)))")
+                    Text("^[\(album.tracks.count) song](inflect: true) · \(LocalFormat.bytes(bytes))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -283,25 +288,6 @@ private struct DownloadsList: View {
         .contextMenu { LocalAlbumMenu(album: album) }
     }
 
-    /// Albums of what's downloaded, in the order chosen: by when their last song came down,
-    /// by name, by artist, by room taken, or least played first.
-    private func albums(of songs: [DownloadedSong]) -> [LocalAlbum] {
-        let albums = LocalLibraryIndex(tracks: songs.map(\.track)).albums
-        let when = Dictionary(grouping: songs, by: \.track.albumKey).mapValues { $0.map(\.downloadedAt).max() ?? .distantPast }
-        let plays = { (album: LocalAlbum) in album.tracks.map { feed.facts[$0.identity]?.plays ?? 0 }.reduce(0, +) }
-        switch order {
-        case .recent: return albums.sorted { (when[$0.id] ?? .distantPast) > (when[$1.id] ?? .distantPast) }
-        case .title: return albums
-        case .artist: return albums.sorted { $0.artist.localizedStandardCompare($1.artist) == .orderedAscending }
-        case .size: return albums.sorted { bytes(of: $0) > bytes(of: $1) }
-        case .leastPlayed: return albums.sorted { plays($0) < plays($1) }
-        }
-    }
-
-    private func bytes(of album: LocalAlbum) -> Int64 {
-        album.tracks.compactMap { music.downloads.items[$0.id]?.bytes }.reduce(0, +)
-    }
-
     private func title(of order: DownloadReport.Order) -> LocalizedStringKey {
         switch order {
         case .recent: "Recently Downloaded"
@@ -317,6 +303,57 @@ private struct DownloadsList: View {
     private static func freeSpace() async -> Int64? {
         let values = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return values?.volumeAvailableCapacityForImportantUsage
+    }
+}
+
+/// What the Downloads page shows of what's downloaded, worked out together off the main actor.
+private nonisolated struct DownloadsSnapshot: Sendable {
+    struct Key: Hashable {
+        let items: Int
+        let facts: Int?
+        let order: DownloadReport.Order
+    }
+
+    /// In the order chosen.
+    var songs: [DownloadedSong] = []
+    /// ``songs`` as a queue to play.
+    var queue: [LocalTrack] = []
+    var stats = DownloadReport.stats([], facts: [:])
+    var unplayed: [DownloadedSong] = []
+    var unplayedBytes: Int64 = 0
+    /// In the order chosen: by when their last song came down, by name, by artist, by room
+    /// taken, or least played first.
+    var albums: [LocalAlbum] = []
+    var albumBytes: [String: Int64] = [:]
+
+    static let empty = DownloadsSnapshot()
+
+    @concurrent
+    static func make(_ items: [String: Downloads.Item], facts: [String: SongFacts], order: DownloadReport.Order) async -> DownloadsSnapshot {
+        // Each song as its file is, so a smaller copy isn't counted as lossless.
+        let all = items.values.map { DownloadedSong(track: $0.keptTrack, bytes: $0.bytes, downloadedAt: $0.downloadedAt) }
+        var snapshot = DownloadsSnapshot()
+        snapshot.songs = DownloadReport.sorted(all, by: order, facts: facts)
+        snapshot.queue = snapshot.songs.map(\.track)
+        snapshot.stats = DownloadReport.stats(all, facts: facts)
+        snapshot.unplayed = DownloadReport.unplayed(all, facts: facts)
+        snapshot.unplayedBytes = snapshot.unplayed.map(\.bytes).reduce(0, +)
+
+        let albums = LocalLibraryIndex(tracks: all.map(\.track)).albums
+        let bytes = Dictionary(uniqueKeysWithValues: albums.map { album in
+            (album.id, album.tracks.compactMap { items[$0.id]?.bytes }.reduce(0, +))
+        })
+        let when = Dictionary(grouping: all, by: \.track.albumKey).mapValues { $0.map(\.downloadedAt).max() ?? .distantPast }
+        let plays = { (album: LocalAlbum) in album.tracks.map { facts[$0.identity]?.plays ?? 0 }.reduce(0, +) }
+        snapshot.albums = switch order {
+        case .recent: albums.sorted { (when[$0.id] ?? .distantPast) > (when[$1.id] ?? .distantPast) }
+        case .title: albums
+        case .artist: albums.sorted { $0.artist.localizedStandardCompare($1.artist) == .orderedAscending }
+        case .size: albums.sorted { (bytes[$0.id] ?? 0) > (bytes[$1.id] ?? 0) }
+        case .leastPlayed: albums.sorted { plays($0) < plays($1) }
+        }
+        snapshot.albumBytes = bytes
+        return snapshot
     }
 }
 

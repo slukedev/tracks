@@ -106,6 +106,7 @@ struct ThroughTheDayChart: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isOnScreen) private var isOnScreen
 
     #if os(macOS)
     private let height: CGFloat = 120
@@ -120,7 +121,7 @@ struct ThroughTheDayChart: View {
     private var hourMarks: [Double] { typeSize.isAccessibilitySize ? [0, 12, 24] : [0, 6, 12, 18, 24] }
 
     var body: some View {
-        TimelineView(MinutesWhileActive(isActive: scenePhase == .active)) { context in
+        TimelineView(MinutesWhileActive(isActive: scenePhase == .active && isOnScreen)) { context in
             let now = Self.hour(of: context.date)
             let isWeekend = Calendar.current.isDateInWeekend(context.date)
             let shown = selectedHour ?? now
