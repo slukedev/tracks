@@ -32,6 +32,10 @@ struct TracksApp: App {
                     model.player.saveSession()
                 }
                 Self.writePendingRecords()
+            case .inactive:
+                // Control Center, a call, or the way out: often the last moment before iOS
+                // suspends the app with no background phase at all.
+                Self.writePendingRecords()
             default:
                 break
             }

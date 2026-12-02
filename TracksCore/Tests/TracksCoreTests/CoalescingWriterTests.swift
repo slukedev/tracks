@@ -89,6 +89,27 @@ struct CoalescingWriterTests {
         #expect(log.written == [2])
     }
 
+    @Test func `two records are written together, the first even when the second can't be`() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "CoalescingWriterTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let items = folder.appending(path: "downloads.json")
+        let pending = folder.appending(path: "downloads-pending.json")
+        let writer = CoalescingWriter<([String: Int], [String: Int])>.json(at: items, then: pending, delay: .seconds(3600))
+
+        writer.keep((["song": 1], [:]))
+        writer.flush()
+        #expect(try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: items)) == ["song": 1])
+        #expect(try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: pending)) == [:])
+
+        // The pending record can't be written (a folder stands in its place): the songs still are.
+        try FileManager.default.removeItem(at: pending)
+        try FileManager.default.createDirectory(at: pending, withIntermediateDirectories: true)
+        writer.keep((["song": 1, "next": 2], [:]))
+        writer.flush()
+        #expect(try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: items)) == ["song": 1, "next": 2])
+    }
+
     @Test func `writes JSON to its file, replacing it whole`() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "CoalescingWriterTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -31,123 +31,17 @@ private struct DownloadsList: View {
     @State private var freeBytes: Int64?
     /// What's downloaded, sorted and counted off the main actor whenever it or your plays
     /// change, rather than on every redraw. Nil until first worked out.
-    @State private var snapshot: DownloadsSnapshot?
+    @State private var snapshot: DownloadReport.Snapshot?
 
     var body: some View {
         let downloads = music.downloads
-        let snapshot = snapshot ?? .empty
-        let songs = snapshot.songs
-        let stats = snapshot.stats
-        let unplayed = snapshot.unplayed
-        let active = downloads.downloading
-        let failed = downloads.failures.keys.sorted().compactMap { id in music.index.track(id: id).map { ($0, downloads.failures[id] ?? "") } }
+        let snapshot: DownloadReport.Snapshot = snapshot ?? .empty
+        let songs: [DownloadedSong] = snapshot.songs
+        let unplayed: [DownloadedSong] = snapshot.unplayed
+        let active: Set<String> = downloads.downloading
+        let failed: [(LocalTrack, String)] = downloads.failures.keys.sorted().compactMap { id in music.index.track(id: id).map { ($0, downloads.failures[id] ?? "") } }
         let incoming = music.getMore.incoming
-        List {
-            // What's under way first: it's what you come to check. Its own view, so each step
-            // of a download redraws only its row, not the whole page.
-            if !active.isEmpty {
-                DownloadingSection(ids: active.sorted())
-            }
-
-            // What your server or Lidarr is fetching, before it comes down.
-            if !incoming.isEmpty {
-                Section("Requested") {
-                    ForEach(incoming) { item in
-                        IncomingRow(item: item)
-                    }
-                }
-            }
-
-            if !failed.isEmpty {
-                Section {
-                    ForEach(failed, id: \.0.id) { track, reason in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(track.title).lineLimit(1)
-                            Text(reason).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                    }
-                    Button("Try Again", systemImage: "arrow.clockwise") { downloads.retryFailed() }
-                } header: {
-                    Text("Couldn't Download")
-                }
-            }
-
-            // The music, as the library's pages have it: Play and Shuffle, then the albums or
-            // songs in the order chosen.
-            if !songs.isEmpty {
-                Section {
-                    let context = PlayContext(kind: .songs, title: String(localized: "Downloads"))
-                    let all = snapshot.queue
-                    LibraryPlayButtons {
-                        player.play(.local(all), from: context)
-                    } shuffle: {
-                        player.play(.local(all), from: context, shuffled: true)
-                    }
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                }
-
-                Section {
-                    if showsSongs {
-                        ForEach(songs) { song in
-                            songRow(song, in: snapshot.queue)
-                        }
-                    } else {
-                        ForEach(snapshot.albums) { album in
-                            albumRow(album, bytes: snapshot.albumBytes[album.id] ?? 0)
-                        }
-                    }
-                }
-            }
-
-            // Looking after the room they take, below the music.
-            if !songs.isEmpty || music.fileBytes > 0 {
-                Section {
-                    StorageBar(downloads: stats.bytes, files: music.fileBytes, free: freeBytes)
-                        .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
-                    if !songs.isEmpty {
-                        statsGrid(stats)
-                            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
-                    }
-                    if !unplayed.isEmpty {
-                        Button {
-                            confirmsFreeingUp = true
-                        } label: {
-                            LabeledContent {
-                                Text(LocalFormat.bytes(snapshot.unplayedBytes))
-                            } label: {
-                                Label("Free Up Space", systemImage: "leaf")
-                            }
-                        }
-                    }
-                } header: {
-                    Text("Storage")
-                } footer: {
-                    if !unplayed.isEmpty {
-                        Text("Free Up Space removes the ^[\(unplayed.count) song](inflect: true) you haven't played in three months. They stay on your servers, to download again whenever you like.")
-                    }
-                }
-            }
-
-            Section {
-                Toggle("Automatic Downloads", isOn: $automaticDownloads)
-                Toggle("Download over Cellular", isOn: $allowsCellular)
-                StreamQualityPicker(title: "Download Quality", selection: $downloadQuality)
-            } footer: {
-                let quality = AudioQualityWords.downloadDetail(downloadQuality.maxBitRate)
-                Text(allowsCellular
-                    ? "With Automatic Downloads, songs you play or add from your servers come down to this iPhone. \(quality) They don’t count against iCloud backup."
-                    : "Downloads wait for Wi-Fi, and start by themselves when you’re back on it. \(quality)")
-                    .contentTransition(.opacity)
-            }
-
-            if !songs.isEmpty {
-                Section {
-                    Button("Remove All Downloads", role: .destructive) { confirmsRemoveAll = true }
-                }
-            }
-        }
+        list(snapshot, active: active, failed: failed, incoming: incoming)
         .animation(Design.Motion.row, value: showsSongs)
         .animation(Design.Motion.row, value: order)
         .toolbar {
@@ -183,8 +77,11 @@ private struct DownloadsList: View {
         .navigationTitle("Downloads")
         .onChange(of: allowsCellular) { music.downloads.cellularSettingChanged() }
         .task(id: downloads.items.count) { freeBytes = await Self.freeSpace() }
-        .task(id: DownloadsSnapshot.Key(items: downloads.itemsRevision, facts: feed.builtRevision, order: order)) {
-            self.snapshot = await DownloadsSnapshot.make(downloads.items, facts: feed.facts, order: order)
+        .task(id: SnapshotKey(items: downloads.itemsRevision, facts: feed.builtRevision, order: order)) {
+            // A newer change cancels this one: an answer for songs since removed must never
+            // land after the answer for what's there now.
+            guard let made = await makeSnapshot(downloads.items, facts: feed.facts, order: order), !Task.isCancelled else { return }
+            self.snapshot = made
         }
         // What Lidarr is fetching, as of now.
         .task { if lidarr.isSetUp { await lidarr.refreshActivity() } }
@@ -202,7 +99,126 @@ private struct DownloadsList: View {
         }
     }
 
+    private func list(_ snapshot: DownloadReport.Snapshot, active: Set<String>, failed: [(LocalTrack, String)], incoming: [GetMore.Incoming]) -> some View {
+        let songs: [DownloadedSong] = snapshot.songs
+        return List {
+            // What's under way first: it's what you come to check. Its own view, so each step
+            // of a download redraws only its row, not the whole page.
+            if !active.isEmpty {
+                DownloadingSection(ids: active.sorted())
+            }
+
+            // What your server or Lidarr is fetching, before it comes down.
+            if !incoming.isEmpty {
+                Section("Requested") {
+                    ForEach(incoming) { item in
+                        IncomingRow(item: item)
+                    }
+                }
+            }
+
+            if !failed.isEmpty {
+                failedSection(failed)
+            }
+
+            // The music, as the library's pages have it: Play and Shuffle, then the albums or
+            // songs in the order chosen.
+            if !songs.isEmpty {
+                Section {
+                    let context = PlayContext(kind: .songs, title: String(localized: "Downloads"))
+                    let all = snapshot.queue
+                    LibraryPlayButtons {
+                        player.play(.local(all), from: context)
+                    } shuffle: {
+                        player.play(.local(all), from: context, shuffled: true)
+                    }
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                }
+
+                Section {
+                    if showsSongs {
+                        ForEach(songs) { song in
+                            songRow(song, in: snapshot.queue)
+                        }
+                    } else {
+                        ForEach(snapshot.albums) { album in
+                            albumRow(album, bytes: snapshot.albumBytes[album.id] ?? 0)
+                        }
+                    }
+                }
+            }
+
+            // Looking after the room they take, below the music.
+            if !songs.isEmpty || music.fileBytes > 0 {
+                storageSection(snapshot)
+            }
+
+            Section {
+                Toggle("Automatic Downloads", isOn: $automaticDownloads)
+                Toggle("Download over Cellular", isOn: $allowsCellular)
+                StreamQualityPicker(title: "Download Quality", selection: $downloadQuality)
+            } footer: {
+                let quality = AudioQualityWords.downloadDetail(downloadQuality.maxBitRate)
+                Text(allowsCellular
+                    ? "With Automatic Downloads, songs you play or add from your servers come down to this iPhone. \(quality) They don’t count against iCloud backup."
+                    : "Downloads wait for Wi-Fi, and start by themselves when you’re back on it. \(quality)")
+                    .contentTransition(.opacity)
+            }
+
+            if !songs.isEmpty {
+                Section {
+                    Button("Remove All Downloads", role: .destructive) { confirmsRemoveAll = true }
+                }
+            }
+        }
+    }
+
     // MARK: Parts
+
+    private func storageSection(_ snapshot: DownloadReport.Snapshot) -> some View {
+        let unplayed: [DownloadedSong] = snapshot.unplayed
+        return Section {
+            StorageBar(downloads: snapshot.stats.bytes, files: music.fileBytes, free: freeBytes)
+                .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
+            if !snapshot.songs.isEmpty {
+                statsGrid(snapshot.stats)
+                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+            }
+            if !unplayed.isEmpty {
+                Button {
+                    confirmsFreeingUp = true
+                } label: {
+                    LabeledContent {
+                        Text(LocalFormat.bytes(snapshot.unplayedBytes))
+                    } label: {
+                        Label("Free Up Space", systemImage: "leaf")
+                    }
+                }
+            }
+        } header: {
+            Text("Storage")
+        } footer: {
+            if !unplayed.isEmpty {
+                Text("Free Up Space removes the ^[\(unplayed.count) song](inflect: true) you haven't played in three months. They stay on your servers, to download again whenever you like.")
+            }
+        }
+    }
+
+    private func failedSection(_ failed: [(LocalTrack, String)]) -> some View {
+        Section {
+            ForEach(failed, id: \.0.id) { (track: LocalTrack, reason: String) in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title).lineLimit(1)
+                    Text(reason).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            Button("Try Again", systemImage: "arrow.clockwise") { music.downloads.retryFailed() }
+        } header: {
+            Text("Couldn't Download")
+        }
+    }
 
     private func statsGrid(_ stats: DownloadReport.Stats) -> some View {
         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 14) {
@@ -306,55 +322,19 @@ private struct DownloadsList: View {
     }
 }
 
-/// What the Downloads page shows of what's downloaded, worked out together off the main actor.
-private nonisolated struct DownloadsSnapshot: Sendable {
-    struct Key: Hashable {
-        let items: Int
-        let facts: Int?
-        let order: DownloadReport.Order
-    }
+/// When the Downloads page works out what it shows again.
+private struct SnapshotKey: Hashable {
+    let items: Int
+    let facts: Int?
+    let order: DownloadReport.Order
+}
 
-    /// In the order chosen.
-    var songs: [DownloadedSong] = []
-    /// ``songs`` as a queue to play.
-    var queue: [LocalTrack] = []
-    var stats = DownloadReport.stats([], facts: [:])
-    var unplayed: [DownloadedSong] = []
-    var unplayedBytes: Int64 = 0
-    /// In the order chosen: by when their last song came down, by name, by artist, by room
-    /// taken, or least played first.
-    var albums: [LocalAlbum] = []
-    var albumBytes: [String: Int64] = [:]
-
-    static let empty = DownloadsSnapshot()
-
-    @concurrent
-    static func make(_ items: [String: Downloads.Item], facts: [String: SongFacts], order: DownloadReport.Order) async -> DownloadsSnapshot {
-        // Each song as its file is, so a smaller copy isn't counted as lossless.
-        let all = items.values.map { DownloadedSong(track: $0.keptTrack, bytes: $0.bytes, downloadedAt: $0.downloadedAt) }
-        var snapshot = DownloadsSnapshot()
-        snapshot.songs = DownloadReport.sorted(all, by: order, facts: facts)
-        snapshot.queue = snapshot.songs.map(\.track)
-        snapshot.stats = DownloadReport.stats(all, facts: facts)
-        snapshot.unplayed = DownloadReport.unplayed(all, facts: facts)
-        snapshot.unplayedBytes = snapshot.unplayed.map(\.bytes).reduce(0, +)
-
-        let albums = LocalLibraryIndex(tracks: all.map(\.track)).albums
-        let bytes = Dictionary(uniqueKeysWithValues: albums.map { album in
-            (album.id, album.tracks.compactMap { items[$0.id]?.bytes }.reduce(0, +))
-        })
-        let when = Dictionary(grouping: all, by: \.track.albumKey).mapValues { $0.map(\.downloadedAt).max() ?? .distantPast }
-        let plays = { (album: LocalAlbum) in album.tracks.map { facts[$0.identity]?.plays ?? 0 }.reduce(0, +) }
-        snapshot.albums = switch order {
-        case .recent: albums.sorted { (when[$0.id] ?? .distantPast) > (when[$1.id] ?? .distantPast) }
-        case .title: albums
-        case .artist: albums.sorted { $0.artist.localizedStandardCompare($1.artist) == .orderedAscending }
-        case .size: albums.sorted { (bytes[$0.id] ?? 0) > (bytes[$1.id] ?? 0) }
-        case .leastPlayed: albums.sorted { plays($0) < plays($1) }
-        }
-        snapshot.albumBytes = bytes
-        return snapshot
-    }
+/// ``DownloadReport/Snapshot`` off the main actor, each song as its file is, so a smaller
+/// copy isn't counted as lossless. Nil when cancelled.
+@concurrent
+private func makeSnapshot(_ items: [String: Downloads.Item], facts: [String: SongFacts], order: DownloadReport.Order) async -> DownloadReport.Snapshot? {
+    let songs = items.values.map { DownloadedSong(track: $0.keptTrack, bytes: $0.bytes, downloadedAt: $0.downloadedAt) }
+    return try? DownloadReport.Snapshot.make(songs, facts: facts, order: order)
 }
 
 /// The songs coming down, each with how far along it is.

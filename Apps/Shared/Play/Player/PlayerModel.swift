@@ -122,7 +122,7 @@ final class PlayerModel {
         self.engine = engine
         self.isDemo = isDemo
         self.signalsStore = signalsStore
-        signalsRecord = CoalescingWriter(delay: .seconds(2)) { signalsStore.save($0) }
+        signalsRecord = signalsStore.writer()
         var signals = signalsStore.load()
         signals.blocked = CaptureSettings().blockedArtists
         self.signals = signals
@@ -401,6 +401,13 @@ final class PlayerModel {
     }
 
     func togglePlayPause() {
+        guard restoreGate.isOpen else {
+            Task {
+                await restoreGate.wait()
+                togglePlayPause()
+            }
+            return
+        }
         guard waitingSession == nil else {
             resumeWaitingSession()
             return
@@ -433,6 +440,13 @@ final class PlayerModel {
     @ObservationIgnored private var intentSettling: Task<Void, Never>?
 
     func skipToNext() {
+        guard restoreGate.isOpen else {
+            Task {
+                await restoreGate.wait()
+                skipToNext()
+            }
+            return
+        }
         guard waitingSession == nil else {
             resumeWaitingSession(startingAt: 1)
             return
@@ -1141,6 +1155,11 @@ final class PlayerModel {
         if isOnAutoplayPick != onPick { isOnAutoplayPick = onPick }
         startTickerIfNeeded()
         if previous?.id != next?.id || status != .playing { scheduleSave() }
+        // Paused, often from the lock screen or the car just before iOS suspends the app: the
+        // skips that led here are written now rather than after the usual wait.
+        if status != .playing, signalsRecord.hasPending {
+            Task { await signalsRecord.flushInBackground() }
+        }
     }
 
     private func update<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<PlayerModel, Value>, to value: Value) {
@@ -1153,7 +1172,9 @@ final class PlayerModel {
     /// Settings keeps it and it hasn't waited longer than Settings says to.
     func restoreLastSession() {
         guard !isDemo else { return }
+        restoreGate.close()
         Task {
+            defer { restoreGate.open() }
             // Something started while it was read takes its place.
             guard var session = await LastSessionStore.loaded(), current == nil, waitingSession == nil,
                   session.isMixed || session.isYourMusic == (engine is LocalPlayerEngine)
@@ -1236,9 +1257,13 @@ final class PlayerModel {
 
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
 
+    /// Until the session left last time has been read, nothing is saved over it, and Play or
+    /// Next from the lock screen or CarPlay waits for it.
+    @ObservationIgnored private let restoreGate = RestoreGate()
+
     /// Saves what's on a moment after it settles, so a run of changes is one write.
     private func scheduleSave() {
-        guard !isDemo else { return }
+        guard !isDemo, restoreGate.isOpen else { return }
         pendingSave?.cancel()
         pendingSave = Task {
             try? await Task.sleep(for: .seconds(2))
@@ -1254,7 +1279,7 @@ final class PlayerModel {
     /// goes to the background or quits, then ``PendingWrites/flushAll()`` writes it; the
     /// player saves as songs change and pause.
     func saveSession() {
-        guard !isDemo else { return }
+        guard !isDemo, restoreGate.isOpen else { return }
         pendingSave?.cancel()
         pendingSave = nil
         sessionRecord.keep(sessionToSave())
@@ -2124,24 +2149,5 @@ final class PlayerModel {
     /// For something other than playing, which leaves what's playing as it is.
     private func report(_ error: any Error, couldnt title: String) {
         problem = PlayerProblem(error, couldnt: title)
-    }
-}
-
-/// Keeps ``ListeningSignals`` on this device, in the app's own defaults. Saved off the main
-/// actor; `UserDefaults` is safe from any thread, though not marked `Sendable`.
-nonisolated struct SignalsStore: @unchecked Sendable {
-    var defaults: UserDefaults = .standard
-    static let key = "playListeningSignals"
-
-    func load() -> ListeningSignals {
-        guard let data = defaults.data(forKey: Self.key),
-              let signals = try? JSONDecoder().decode(ListeningSignals.self, from: data)
-        else { return ListeningSignals() }
-        return signals
-    }
-
-    func save(_ signals: ListeningSignals) {
-        guard let data = try? JSONEncoder().encode(signals) else { return }
-        defaults.set(data, forKey: Self.key)
     }
 }

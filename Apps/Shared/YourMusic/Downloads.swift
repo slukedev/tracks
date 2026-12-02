@@ -106,12 +106,11 @@ final class Downloads {
     static let sessionIdentifier = "com.luke.tracks.downloads"
     private static var recordURL: URL { LibraryFolders.index.appending(path: "downloads.json") }
     private static var pendingURL: URL { LibraryFolders.index.appending(path: "downloads-pending.json") }
-    /// The records, written off the main actor: an album of twenty songs finishing together
-    /// is a write or two, not twenty of the whole record.
-    @ObservationIgnored private let itemsRecord = CoalescingWriter<[String: Item]>.json(at: Downloads.recordURL, delay: .milliseconds(300))
-    /// Written at once: a download that finishes after the app is ended is only claimed on
-    /// the next launch if its attempt was already on disk.
-    @ObservationIgnored private let pendingRecord = CoalescingWriter<[String: Pending]>.json(at: Downloads.pendingURL, delay: .zero)
+    /// The songs kept and the downloads under way, written together off the main actor, the
+    /// songs first: a download that has left the pending record is always in the songs one,
+    /// whenever the app is ended. A run of finishes is one write, not one of the whole record
+    /// per song.
+    @ObservationIgnored private let records: CoalescingWriter<([String: Item], [String: Pending])> = .json(at: Downloads.recordURL, then: Downloads.pendingURL)
 
     init(servers: MusicServers) {
         self.servers = servers
@@ -206,7 +205,7 @@ final class Downloads {
             failures[track.id] = nil
             task.resume()
         }
-        pendingRecord.keep(pending)
+        saveRecords()
     }
 
     /// Whether a download is queued and hasn't started: waiting for Wi-Fi, with cellular off.
@@ -242,7 +241,7 @@ final class Downloads {
             sizeUnknown.remove(id)
             pending[id] = nil
         }
-        pendingRecord.keep(pending)
+        saveRecords()
     }
 
     /// Deletes downloaded songs from this iPhone. They stay on the server.
@@ -253,7 +252,7 @@ final class Downloads {
             failures[id] = nil
         }
         Self.discard(removed)
-        itemsRecord.keep(items)
+        saveRecords()
     }
 
     /// Files downloaded songs under their new copies, after their server entry moved to
@@ -267,7 +266,7 @@ final class Downloads {
             if let failure = failures.removeValue(forKey: oldID) { failures[track.id] = failure }
             changed = true
         }
-        if changed { itemsRecord.keep(items) }
+        if changed { saveRecords() }
     }
 
     func removeAll() {
@@ -319,7 +318,8 @@ final class Downloads {
         started.remove(trackID)
         sizeUnknown.remove(trackID)
         pending[trackID] = nil
-        pendingRecord.keep(pending)
+        // Once, after the song is in its record too, so no write has it in neither.
+        defer { saveRecords() }
         switch outcome {
         case .finished:
             resumes[trackID] = nil
@@ -334,7 +334,6 @@ final class Downloads {
             items[trackID] = Item(track: track, fileName: fileName, bytes: bytes, downloadedAt: .now, requestedBitRate: current?.requestedBitRate)
             if replaced != fileName { Self.discard(replaced) }
             failures[trackID] = nil
-            itemsRecord.keep(items)
             onDownloaded?(track)
             readFormat(of: trackID, fileName: fileName)
         case .failed(let reason):
@@ -372,7 +371,7 @@ final class Downloads {
                   let item = items[trackID], item.fileName == fileName
             else { return }
             items[trackID]?.format = AudioFormat.settled(actual: found, original: item.track.format)
-            itemsRecord.keep(items)
+            saveRecords()
         }
     }
 
@@ -383,9 +382,19 @@ final class Downloads {
         return nil
     }
 
+    private func saveRecords() {
+        records.keep((items, pending))
+    }
+
+    /// iOS may suspend the app as soon as the completion runs, and a launch in the background
+    /// to finish downloads never reaches the scene's background phase: what's waiting is
+    /// written first.
     fileprivate func didFinishBackgroundEvents() {
-        backgroundCompletion?()
-        backgroundCompletion = nil
+        Task {
+            await records.flushInBackground()
+            backgroundCompletion?()
+            backgroundCompletion = nil
+        }
     }
 
     /// Shows the progress of downloads still running from before. Ones that finished while

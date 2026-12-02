@@ -87,6 +87,22 @@ extension CoalescingWriter where Value: Encodable {
     }
 }
 
+extension CoalescingWriter {
+    /// Two records kept together and written as JSON in order: `first`, then `second`. Whatever
+    /// ends the app between the two, `first` is never older than `second`.
+    public static func json<First: Encodable & Sendable, Second: Encodable & Sendable>(
+        at first: URL,
+        then second: URL,
+        delay: Duration = .zero
+    ) -> CoalescingWriter where Value == (First, Second) {
+        CoalescingWriter(delay: delay) { value in
+            let encoder = JSONEncoder()
+            try encoder.encode(value.0).write(to: first, options: .atomic)
+            try encoder.encode(value.1).write(to: second, options: .atomic)
+        }
+    }
+}
+
 /// Every ``CoalescingWriter`` alive, to write what's waiting before the app can be suspended
 /// or end.
 public enum PendingWrites {
