@@ -100,5 +100,6 @@ enum HistoryFilter: String, CaseIterable, Identifiable {
 
 /// How many plays a history list reads at a time. More are read as the end scrolls into view.
 enum HistoryPage {
-    static let size = 300
+    /// `-TracksHistoryPage 5` in a Debug build, to watch the list read page after page.
+    static let size = LaunchScene.historyPageSize ?? 300
 }

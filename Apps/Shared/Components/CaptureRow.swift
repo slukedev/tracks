@@ -10,6 +10,8 @@ struct CaptureRow: View {
     /// Pass true when a Last.fm account is connected, so unsent scrobbles get a clock.
     var showsScrobbleState = false
     var artworkSize: CGFloat = 44
+    /// The day as well as the time, for a list that isn't under day headings.
+    var showsDate = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -33,7 +35,7 @@ struct CaptureRow: View {
             artist
                 .foregroundStyle(.secondary)
             if showsStatus {
-                Text(capture.capturedAt, format: .dateTime.hour().minute())
+                Text(played)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -66,7 +68,7 @@ struct CaptureRow: View {
             Spacer(minLength: 8)
             if showsStatus {
                 VStack(alignment: .trailing, spacing: 3) {
-                    Text(capture.capturedAt, format: .dateTime.hour().minute())
+                    Text(played)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -120,8 +122,19 @@ struct CaptureRow: View {
         }
     }
 
+    /// "9:24 PM", or "Sep 13, 9:24 PM" with the date, and the year only for past years.
+    private var played: String {
+        let date = capture.capturedAt
+        guard showsDate else { return date.formatted(.dateTime.hour().minute()) }
+        return Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
+            ? date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+            : date.formatted(.dateTime.month(.abbreviated).day().year().hour().minute())
+    }
+
     private var accessibilityLabel: String {
-        let time = capture.capturedAt.formatted(date: .omitted, time: .shortened)
+        let time = showsDate
+            ? capture.capturedAt.formatted(date: .abbreviated, time: .shortened)
+            : capture.capturedAt.formatted(date: .omitted, time: .shortened)
         switch capture.kind {
         case .radio: return String(localized: "\(capture.title) by \(capture.artistName), heard on the radio at \(time)")
         case .imported: return String(localized: "\(capture.title) by \(capture.artistName), recovered from Recently Played")

@@ -76,7 +76,7 @@ struct YourMusicScreen: View {
         }
         .animation(Design.Motion.panel, value: music.lastImport.map { [$0.added, $0.skipped, $0.outOfSpace] })
         #if os(iOS)
-        .tabRoot("Play", opensSettingsAtLaunch: LaunchScene.opensPlaySettings) {
+        .tabRoot("Play", showsDevices: true, opensSettingsAtLaunch: LaunchScene.opensPlaySettings) {
             ToolbarItem(placement: .primaryAction) { addMusicMenu }
         }
         #else

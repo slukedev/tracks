@@ -51,7 +51,7 @@ struct SearchPage: View {
                 }
             }
             .modifier(SearchBehaviour(isFieldFocused: $isFieldFocused, isShowing: $isShowing, takeFocus: takeFocusIfAsked))
-            .tabRoot("Search") {
+            .tabRoot("Search", hasSearchDrawer: true) {
                 ToolbarItem(placement: .primaryAction) { identifyButton }
                 ToolbarItem(placement: .primaryAction) { SearchSourceMenu() }
             }

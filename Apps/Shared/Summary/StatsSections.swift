@@ -25,24 +25,6 @@ struct SummarySection<Content: View>: View {
     }
 }
 
-/// Listening by weekday, with the busiest one named under the bars.
-struct WeekdayCard: View {
-    let summary: StatsSummary
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Design.Spacing.medium) {
-            CardLabel(title: "By Day", systemImage: "calendar")
-            WeekdayChart(weekdays: summary.weekdays)
-            if let busiest = summary.weekdays.max(by: { $0.count < $1.count }), busiest.count > 0 {
-                Text("Busiest on \(Calendar.current.weekdaySymbols[busiest.weekday - 1])s.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            DayTypeFootnotes(summary: summary, keysWeekdayChart: true)
-        }
-    }
-}
-
 /// Songs first heard in the range that got played again.
 struct NewFavoritesSection: View {
     let summary: StatsSummary

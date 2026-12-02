@@ -54,7 +54,7 @@ struct OfflineScreen: View {
             }
             .padding(.bottom, Design.Margin.section)
         }
-        .tabRoot("Play", opensDevicesAtLaunch: true, opensSettingsAtLaunch: LaunchScene.opensPlaySettings)
+        .tabRoot("Play", showsDevices: true, opensDevicesAtLaunch: true, opensSettingsAtLaunch: LaunchScene.opensPlaySettings)
         .refreshable { await downloads.load() }
         .task(id: feed.hasBuilt) { await downloads.loadIfNeeded() }
         .task(id: OfflineShelves.Key(downloads: downloads.revision, feed: feed.rebuilds)) {

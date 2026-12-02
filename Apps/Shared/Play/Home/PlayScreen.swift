@@ -73,6 +73,7 @@ struct PlayScreen: View {
                 .padding(.top, Self.topPadding)
                 .padding(.bottom, Design.Margin.section)
             }
+            .launchScroll()
             .onChange(of: feed.hasBuilt) {
                 if let anchor = LaunchScene.scrollAnchor {
                     proxy.scrollTo(anchor, anchor: .top)
@@ -84,7 +85,7 @@ struct PlayScreen: View {
         .headerUnderBar()
         #else
         // On the Mac, Settings is the app menu's and Your Devices the window's.
-        .tabRoot("Play", opensDevicesAtLaunch: true, opensSettingsAtLaunch: LaunchScene.opensPlaySettings)
+        .tabRoot("Play", showsDevices: true, opensDevicesAtLaunch: true, opensSettingsAtLaunch: LaunchScene.opensPlaySettings)
         #endif
         .sheet(isPresented: $showsEditor) {
             PlayLayoutEditor()

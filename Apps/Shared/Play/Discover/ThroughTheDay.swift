@@ -417,7 +417,7 @@ struct ThroughTheDaySheet: View {
                     Text(RadioDayWords.footer)
                 }
             }
-            .settingsPane()
+            .settingsSheet()
 
             HStack(spacing: SettingsSpacing.standard) {
                 if !day.isStandard {

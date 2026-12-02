@@ -426,34 +426,22 @@ private struct HistoryLoad: Equatable {
     }
 }
 
-/// The order History's table is in: one column, either way.
-private nonisolated struct HistorySort: Equatable {
-    enum Field: CaseIterable {
-        case title, artist, album, source, played
-
-        /// The column's comparator, in the order a first click on it gives: names A to Z,
-        /// the newest plays first.
-        var comparator: KeyPathComparator<HistoryRow> {
-            switch self {
-            case .title: KeyPathComparator(\HistoryRow.title, comparator: .localizedStandard)
-            case .artist: KeyPathComparator(\HistoryRow.artistName, comparator: .localizedStandard)
-            case .album: KeyPathComparator(\HistoryRow.album, comparator: .localizedStandard)
-            case .source: KeyPathComparator(\HistoryRow.kindRawValue)
-            case .played: KeyPathComparator(\HistoryRow.capturedAt, order: .reverse)
-            }
+/// The table's columns, as the store's sort fields.
+private extension HistorySort.Field {
+    /// The column's comparator, in the order a first click on it gives: names A to Z,
+    /// the newest plays first.
+    var comparator: KeyPathComparator<HistoryRow> {
+        switch self {
+        case .title: KeyPathComparator(\HistoryRow.title, comparator: .localizedStandard)
+        case .artist: KeyPathComparator(\HistoryRow.artistName, comparator: .localizedStandard)
+        case .album: KeyPathComparator(\HistoryRow.album, comparator: .localizedStandard)
+        case .source: KeyPathComparator(\HistoryRow.kindRawValue)
+        case .played: KeyPathComparator(\HistoryRow.capturedAt, order: .reverse)
         }
     }
+}
 
-    var field: Field
-    var order: SortOrder
-
-    static let played = HistorySort(field: .played, order: .reverse)
-
-    init(field: Field, order: SortOrder) {
-        self.field = field
-        self.order = order
-    }
-
+private extension HistorySort {
     init?(_ comparator: KeyPathComparator<HistoryRow>) {
         guard let field = Field.allCases.first(where: { $0.comparator.keyPath == comparator.keyPath }) else { return nil }
         self.init(field: field, order: comparator.order)
@@ -463,17 +451,6 @@ private nonisolated struct HistorySort: Equatable {
         var comparator = field.comparator
         comparator.order = order
         return comparator
-    }
-
-    /// The same order, for the store to sort by.
-    var descriptors: [SortDescriptor<Capture>] {
-        switch field {
-        case .title: [SortDescriptor(\Capture.title, comparator: .localizedStandard, order: order)]
-        case .artist: [SortDescriptor(\Capture.artistName, comparator: .localizedStandard, order: order)]
-        case .album: [SortDescriptor(\Capture.albumTitle, comparator: .localizedStandard, order: order)]
-        case .source: [SortDescriptor(\Capture.kindRawValue, order: order)]
-        case .played: [SortDescriptor(\Capture.capturedAt, order: order)]
-        }
     }
 }
 

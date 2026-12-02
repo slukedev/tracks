@@ -219,21 +219,24 @@ public final class ScrobbleService {
         let predecessors = predecessors().filter { $0 != deviceID }
         let cutoff = now().addingTimeInterval(-DeviceIdentity.predecessorDelay)
         let limit = LastFMClient.batchLimit
+        // Deleted from a list but still undoable: sent only if the delete is undone.
+        let held = store.playsAwaitingDeletion
+        let reach = limit + held.count
         return try? await writer.read { context in
             // Rows earlier versions imported from Recently Played still go, as they did by default.
             var rows = try context.fetch(TracksStore.pendingScrobbles(
                 deviceID: deviceID,
                 includingImported: true,
-                limit: limit
+                limit: reach
             )).map(OwedScrobble.init)
             for predecessor in predecessors {
                 rows += try context.fetch(TracksStore.pendingScrobbles(
                     deviceID: predecessor,
                     includingImported: true,
-                    limit: limit
+                    limit: reach
                 )).filter { $0.capturedAt < cutoff }.map(OwedScrobble.init)
             }
-            return Array(rows.sorted { $0.capturedAt < $1.capturedAt }.prefix(limit))
+            return Array(rows.filter { !held.contains($0.id) }.sorted { $0.capturedAt < $1.capturedAt }.prefix(limit))
         }
     }
 

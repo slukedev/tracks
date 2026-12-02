@@ -105,6 +105,8 @@ extension MixSong {
 /// Asks whether to delete one play or the whole song, then does it.
 struct DeleteConfirmation: ViewModifier {
     @Binding var capture: Capture?
+    /// Deletes the one play in the caller's own way, as History's undoable delete does.
+    var delete: ((PersistentIdentifier) -> Void)?
     @Environment(AppModel.self) private var model
     /// What the dialog shows, copied when it opens: a merge or iCloud can delete the row while
     /// it's up, and a deleted row can't be read.
@@ -134,7 +136,7 @@ struct DeleteConfirmation: ViewModifier {
                 presenting: pending
             ) { pending in
                 Button("Delete This Play", role: .destructive) {
-                    deletePlay(pending.id)
+                    if let delete { delete(pending.id) } else { deletePlay(pending.id) }
                 }
                 Button("Remove Song from History", role: .destructive) {
                     let (title, artistName) = (pending.title, pending.artistName)
@@ -159,8 +161,8 @@ struct DeleteConfirmation: ViewModifier {
 }
 
 extension View {
-    func deleteConfirmation(for capture: Binding<Capture?>) -> some View {
-        modifier(DeleteConfirmation(capture: capture))
+    func deleteConfirmation(for capture: Binding<Capture?>, delete: ((PersistentIdentifier) -> Void)? = nil) -> some View {
+        modifier(DeleteConfirmation(capture: capture, delete: delete))
     }
 }
 

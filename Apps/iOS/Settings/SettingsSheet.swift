@@ -75,7 +75,7 @@ struct SettingsSheet: View {
     @ViewBuilder
     private func destination(_ page: SettingsPage) -> some View {
         switch page {
-        case .sources: SourcesPage()
+        case .sources: SourcesSettingsPage()
         case .play: PlaySettingsPage()
         case .history: HistorySettingsPage()
         case .radio: RadioSettingsPage()

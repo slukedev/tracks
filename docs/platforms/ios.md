@@ -32,7 +32,8 @@ See [README.md](README.md) for the legend and how to keep this current.
 - Swipe the charts sideways, or step with the arrows, to earlier periods; tap a bar to read it.
 - Glance numbers under the listening card.
 - Highlights: short sentences about the period, with See All.
-- Listening clock (24 hours), weekday and weekend averages, time of day and sessions.
+- Listening clock (24 hours), Your Week (each day by hour once there are enough plays, the
+  days alone before that), weekday and weekend averages, time of day and sessions.
 - Running total against last period, and how much was new (Discovery).
 - Variety: your mix of artists, one-off songs, deepest dive into one artist.
 - Top Genres and Decades, with median release year and oldest song.
@@ -57,8 +58,15 @@ See [README.md](README.md) for the legend and how to keep this current.
 ### History list
 
 - Every play, newest first, grouped by day, paged so it opens fast with any history size.
+- Sort By in the filter menu: date played, title, artist, album or source; picking the same
+  order again reverses it, as in Files. Sorted by anything but date, rows show the date and
+  drop the day headings.
 - Filters: All Songs, Radio, On Demand, Recovered, From Last.fm; and by source.
 - Swipe to delete, and a context menu with the song's actions.
+- Select: pick several plays to play (in the list's order), add to the queue or delete.
+  Deleted plays leave the list at once and an Undo bar keeps them for 8 seconds (20 with
+  VoiceOver), or until Tracks goes to the background. Until then they aren't scrobbled.
+- Sorted by anything but date, each page is sorted off the main thread.
 
 ### Detail pages
 
@@ -403,12 +411,8 @@ See [README.md](README.md) for the legend and how to keep this current.
 
 ## Missing for parity
 
-From the Mac:
-
-- Week-by-hour heat map on Summary (the Mac draws it from the same activity data).
-- A sortable history with more than one order, as the Mac's table has (the list is newest
-  first only).
-- Select and delete several plays at once.
+From the Mac: nothing left. Summary's sections, Your Week's heat map included, come from the
+same `SummarySections` list on both; Play and Sources settings are one shared view each.
 
 From Android (planned there):
 

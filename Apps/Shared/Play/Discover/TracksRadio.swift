@@ -490,7 +490,7 @@ struct RadioTuner: View {
                     }
                 }
             }
-            .settingsPane()
+            .settingsSheet()
 
             HStack(spacing: SettingsSpacing.standard) {
                 if tuning != .standard {

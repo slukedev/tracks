@@ -38,7 +38,17 @@ extension View {
     /// A grouped form at the Settings window's width, as tall as its content up to what fits
     /// on screen, and scrolling past that.
     func settingsPane() -> some View {
-        SettingsPaneLayout {
+        settingsForm(width: SettingsPaneLayout.width)
+    }
+
+    /// The same form in a sheet or popover, which keeps the narrower width it always had: the
+    /// Settings window is only wider to fit its toolbar's tabs.
+    func settingsSheet() -> some View {
+        settingsForm(width: SettingsPaneLayout.sheetWidth)
+    }
+
+    private func settingsForm(width: CGFloat) -> some View {
+        SettingsPaneLayout(width: width) {
             self
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
@@ -49,7 +59,13 @@ extension View {
 /// The height comes from the form's ideal size, never from anything measured and stored, so
 /// AppKit has nothing to loop on as the window resizes to each pane.
 struct SettingsPaneLayout: Layout {
-    static let width: CGFloat = 520
+    /// Room for every pane's tab in the window's toolbar, Menu Bar included, with none folded
+    /// into an overflow menu.
+    static let width: CGFloat = 560
+    /// Sheets' and popovers' forms.
+    static let sheetWidth: CGFloat = 520
+
+    var width: CGFloat = Self.width
 
     private var tallest: CGFloat {
         max(420, (NSScreen.main?.visibleFrame.height ?? 900) - 160)
@@ -57,8 +73,8 @@ struct SettingsPaneLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let form = subviews.first else { return .zero }
-        let natural = form.sizeThatFits(ProposedViewSize(width: Self.width, height: nil)).height
-        return CGSize(width: Self.width, height: min(natural, tallest))
+        let natural = form.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        return CGSize(width: width, height: min(natural, tallest))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

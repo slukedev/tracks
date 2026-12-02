@@ -772,6 +772,30 @@ public final class TracksStore {
         try context.save()
     }
 
+    /// Deletes the plays with these ids, in one save. Ids already gone are skipped.
+    public func deletePlays(_ ids: Set<PersistentIdentifier>) throws {
+        guard !ids.isEmpty else { return }
+        let chosen = Array(ids)
+        let rows = try context.fetch(FetchDescriptor<Capture>(predicate: #Predicate { chosen.contains($0.persistentModelID) }))
+        guard !rows.isEmpty else { return }
+        let now = Date()
+        let removals = rows.compactMap { row in row.playID.map { CloudRemoval(id: $0, at: now) } }
+        for row in rows { context.delete(row) }
+        do {
+            try context.save()
+        } catch {
+            // The plays are still there: put them back in the main context, and don't tell
+            // Trackside Cloud to delete them on other devices.
+            context.rollback()
+            throw error
+        }
+        CloudRemovalJournal.noteIfSyncing(removals, for: .plays)
+    }
+
+    /// Plays a history list has deleted but can still bring back with Undo. They stay in the
+    /// store until the delete is committed, and Last.fm isn't sent them in the meantime.
+    public internal(set) var playsAwaitingDeletion: Set<PersistentIdentifier> = []
+
     /// Deletes plays you removed, noting each for Trackside Cloud, which deletes them on
     /// every device.
     nonisolated static func removePlays(_ rows: [Capture], in context: ModelContext) {

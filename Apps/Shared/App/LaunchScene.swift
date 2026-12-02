@@ -84,6 +84,12 @@ enum LaunchScene {
     static var opensStage: Bool { value("TracksStage") == "YES" }
     /// `-TracksHistoryFilter radio`: History opens filtered, for screenshots.
     static var historyFilter: String? { value("TracksHistoryFilter") }
+    /// `-TracksHistoryUndo 3`: History deletes its three newest plays as it opens, to show the
+    /// Undo offer (iPhone). With sample data the newest counts as scrobbled, for the Last.fm note.
+    static var historyUndo: Int? { value("TracksHistoryUndo").flatMap(Int.init) }
+    static var historyPageSize: Int? { value("TracksHistoryPage").flatMap(Int.init) }
+    /// `-TracksHistorySelect YES`: History opens selecting, with its newest two chosen (iPhone).
+    static var historySelects: Bool { value("TracksHistorySelect") == "YES" }
     static var opensStageControls: Bool { value("TracksStageControls") == "YES" }
     static var opensStageCustomizer: Bool { value("TracksStageCustomize") == "YES" }
     static var opensSleeve: Bool { value("TracksSleeve") == "YES" }

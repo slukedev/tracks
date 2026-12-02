@@ -502,6 +502,32 @@ struct ScrobbleDrainTests {
     // MARK: Answers that never arrived
 
     /// A timeout after Last.fm stored the batch, as on a cellular handoff, sent it again.
+    /// History hides a deleted play at once but keeps it in the store while Undo is offered.
+    /// A drain in that time used to send it.
+    @MainActor
+    @Test("a play waiting on Undo isn't sent, a committed one never is, and an undone one goes")
+    func playsWaitingOnUndoAreHeld() async throws {
+        let rows = try owed("Deleted", "Kept", "Undone")
+        lastFM.acceptEverything()
+        let service = service()
+        let deletes = HistoryDeleteSession(store: store)
+
+        deletes.delete([rows[0].persistentModelID, rows[2].persistentModelID], undoFor: .seconds(60))
+        await service.drain()
+        #expect(lastFM.sentTitles == ["Kept"])
+
+        // Both back, then only the first deleted again.
+        deletes.undo()
+        deletes.delete([rows[0].persistentModelID], undoFor: .seconds(60))
+        await service.drain()
+        #expect(lastFM.sentTitles == ["Kept", "Undone"])
+
+        deletes.commit()
+        await service.drain()
+        #expect(lastFM.sentTitles == ["Kept", "Undone"])
+        #expect(try store.context.fetch(TracksStore.pendingScrobbles(includingImported: true)).isEmpty)
+    }
+
     @Test("a batch Last.fm took but whose answer was lost isn't sent twice")
     func lostAnswerIsNotSentAgain() async throws {
         let rows = try owed("One", "Two")

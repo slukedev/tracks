@@ -8,6 +8,7 @@ import TracksCore
 /// Edit on iPhone.
 struct PlayFromSection: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(PlayFromOrder.storageKey) private var stored = ""
 
     var body: some View {
@@ -17,7 +18,7 @@ struct PlayFromSection: View {
                 ForEach(places, id: \.self) { place in
                     Label {
                         Text(verbatim: name(of: place))
-                            .lineLimit(1)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     } icon: {
                         icon(for: place)
                     }
@@ -94,15 +95,26 @@ struct SourcesRow: View {
     }
 }
 
-/// Settings ▸ Sources: each source with its status, its own page a tap away, Add Source…,
-/// and Play From once there are two.
-struct SourcesPage: View {
+#endif
+
+/// Settings ▸ Sources, and the Mac's Sources pane: where the sources stand, each source,
+/// and Play From once there are two. The iPhone lists them with their own pages a tap away;
+/// a pane has nowhere to push, so the Mac gives each source's controls a section.
+struct SourcesSettingsPage: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let entries = model.sourceEntries
+        let summary = SourceWords.summary(entries)
         Form {
+            SettingsHero(
+                "Sources",
+                subtitle: (summary.asksForAction ? SettingsTone.attention : .plain).apply(to: Text(summary.value)),
+                systemImage: "square.stack.fill",
+                tint: .indigo
+            )
+            #if os(iOS)
             Section {
                 ForEach(entries) { entry in
                     NavigationLink {
@@ -115,20 +127,29 @@ struct SourcesPage: View {
                     AddSourcePage()
                 }
             }
+            #else
+            AppleMusicAccessSection()
+            MacDeviceSourceSection()
+            ServersSection()
+            #endif
             PlayFromSection()
         }
         .animation(SettingsMotion.row(reduceMotion: reduceMotion), value: entries.map(\.id))
-        .navigationTitle("Sources")
-        .navigationBarTitleDisplayMode(.inline)
+        #if os(iOS)
+        .settingsPage("Sources")
         .toolbar {
             if entries.filter(\.canPlay).count > 1 {
                 ToolbarItem(placement: .primaryAction) { EditButton() }
             }
         }
+        #else
+        .settingsPane()
+        #endif
         .onAppear(perform: model.refreshMusicAuthorization)
     }
 }
 
+#if os(iOS)
 /// One source's own page.
 private struct SourceDetail: View {
     let entry: SourceEntry

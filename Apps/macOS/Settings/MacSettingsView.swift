@@ -21,13 +21,13 @@ struct MacSettingsView: View {
                 GeneralSettingsPane()
             }
             Tab("Sources", systemImage: "square.stack", value: .sources) {
-                SourcesSettingsPane()
+                SourcesSettingsPage()
                     .environment(model.yourMusic)
                     .environment(model.lidarr)
             }
             Tab("Play", systemImage: "play.circle", value: .play) {
                 // The Settings scene is its own root, so Play's models go in again here.
-                PlaySettingsPane()
+                PlaySettingsPage()
                     .environment(model.player)
                     .environment(model.yourMusic)
                     .environment(model.lidarr)

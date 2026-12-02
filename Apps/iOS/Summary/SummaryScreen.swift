@@ -49,6 +49,7 @@ struct SummaryScreen: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollEdgeEffectStyle(.soft, for: .top)
+            .launchScroll()
             // Only Now Playing arriving or leaving moves the page, never the song inside it
             // changing, so a new play doesn't set the whole page moving.
             .animation(LiveUpdate.animation(reduceMotion: reduceMotion), value: model.capture?.nowPlaying != nil)
@@ -133,7 +134,6 @@ struct SummaryScreen: View {
 struct SummaryContent: View {
     let summary: StatsSummary
     @Environment(AppModel.self) private var model
-    @Environment(\.openPlayRoute) private var openPlayRoute
 
     var body: some View {
         Group {
@@ -142,68 +142,8 @@ struct SummaryContent: View {
 
             GlanceGrid(summary: summary, columns: 2)
 
-            highlights
-
-            if !summary.topArtists.isEmpty {
-                SummarySection("Top Artists", action: { showChart(.artists) }) {
-                    TopArtistsShelf(artists: summary.topArtists)
-                }
-                .id("artists")
-            }
-
-            if !summary.topSongs.isEmpty {
-                SummarySection("Top Songs", action: { showChart(.songs) }) {
-                    TopSongsCard(songs: summary.topSongs)
-                }
-                .id("songs")
-            }
-
-            if !summary.topAlbums.isEmpty {
-                SummarySection("Top Albums", action: { showChart(.albums) }) {
-                    TopAlbumsShelf(albums: summary.topAlbums)
-                }
-                .id("albums")
-            }
-
-            NewFavoritesSection(summary: summary, limit: 5)
-            GenresSection(summary: summary)
-
-            SummarySection("Listening Rhythm") {
-                VStack(spacing: Design.Card.spacing) {
-                    CardPair {
-                        Card { ListeningClockCard(hourly: summary.hourly) }
-                        Card { WeekdayCard(summary: summary) }
-                    }
-                    RhythmDetailsRow(summary: summary)
-                }
-            }
-            .id("rhythm")
-
-            TrendsSection(summary: summary)
-            VarietySection(summary: summary)
-            RecordsSection(summary: summary, columns: 2)
-
-            Text("Listening time is estimated from when each song started.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
+            SummarySections(summary: summary, showChart: showChart)
         }
-    }
-
-    @ViewBuilder
-    private var highlights: some View {
-        let highlights = Array(summary.summaryHighlights.prefix(3))
-        if !highlights.isEmpty {
-            let hasMore = summary.insights.count > highlights.count
-            SummarySection("Highlights", action: hasMore ? { showHighlights() } : nil) {
-                HighlightsCard(insights: highlights)
-            }
-            .id("highlights")
-        }
-    }
-
-    private func showHighlights() {
-        openPlayRoute(.stats(.highlights(summary.range, periodOffset: summary.periodOffset)))
     }
 
     /// Moves to History's charts, which hold the full lists, rather than pushing a second copy
