@@ -259,9 +259,11 @@ struct TracksideClientTests {
     func failuresRace() async throws {
         let lan = TracksideServerURL(url: T.home, kind: .lan)
         let tailnet = TracksideServerURL(url: URL(string: "http://box.tailnet.ts.net:4747")!, kind: .tailnet)
+        // One address up at a time: with no local grace, a race between two that both answer
+        // goes to whichever is quicker, so the first would pick the tailnet now and then.
         let lanUp = Mutex(true)
         let endpoints = ServerEndpoints(serverUUID: T.serverUUID, candidates: [lan, tailnet], current: T.home, proofKey: T.deviceKey, localGrace: .zero) { candidate, _, query in
-            if candidate == lan, !lanUp.withLock({ $0 }) { throw URLError(.cannotConnectToHost) }
+            if (candidate == lan) != lanUp.withLock({ $0 }) { throw URLError(.cannotConnectToHost) }
             return T.proven(candidate.url, query)
         }
         #expect(await endpoints.race() == lan)
