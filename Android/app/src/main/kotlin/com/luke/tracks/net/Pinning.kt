@@ -212,15 +212,33 @@ class PinningHostnameVerifier(private val store: PinStore, private val fallback:
     }
 }
 
-/** The refusal behind a failed request, if a certificate was what stopped it. */
+/**
+ * The refusal behind a failed request, if a certificate was what stopped it. Looks through
+ * causes and suppressed errors: an address with several IPs (IPv4 and IPv6, say) is tried at
+ * each, and OkHttp throws the last attempt's error, keeping the earlier ones, such as the
+ * refusal at the first, as suppressed.
+ */
 fun Throwable.certificateNeedingTrust(): CertificateNeedsTrust? =
-    generateSequence(this) { it.cause.takeIf { cause -> cause !== it } }.take(8).filterIsInstance<CertificateNeedsTrust>().firstOrNull()
+    failureChain().filterIsInstance<CertificateNeedsTrust>().firstOrNull()
+
+/** This error, its causes and suppressed errors, and theirs, each once, a bounded number. */
+private fun Throwable.failureChain(): Sequence<Throwable> = sequence {
+    val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
+    val waiting = ArrayDeque(listOf(this@failureChain))
+    while (waiting.isNotEmpty() && seen.size < 32) {
+        val next = waiting.removeFirst()
+        if (!seen.add(next)) continue
+        yield(next)
+        next.cause?.let(waiting::addLast)
+        waiting.addAll(next.suppressed)
+    }
+}
 
 /**
  * The same, or, when the TLS stack dropped the cause along the way, the refusal the trust
  * manager last recorded for [url]'s address.
  */
 fun Throwable.certificateNeedingTrust(url: okhttp3.HttpUrl, store: PinStore): CertificateNeedsTrust? =
-    certificateNeedingTrust() ?: generateSequence(this) { it.cause.takeIf { cause -> cause !== it } }.take(8)
+    certificateNeedingTrust() ?: failureChain()
         .firstOrNull { it is javax.net.ssl.SSLException }
         ?.let { store.refusal(PinKey.of(url.host, url.port)) }

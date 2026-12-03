@@ -29,6 +29,9 @@ import com.luke.tracks.playback.SongsToGet
 import com.luke.tracks.playback.ToPlay
 import com.luke.tracks.sources.WantedSong
 import com.luke.tracks.streaming.playResolver
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -326,7 +329,10 @@ class ServerPicksService(
     private var randomFound = emptyList<ServerSong>()
     private var failuresInARow = 0
     /** Each server's first load, run here so a shelf scrolled away or a tab left doesn't end it. */
-    private val loads = java.util.concurrent.ConcurrentHashMap<String, Deferred<Unit>>()
+    private val loads = java.util.concurrent.ConcurrentHashMap<String, Load>()
+
+    /** A load under way, and whether you asked for it afresh (a refresh, Pick Again). */
+    private class Load(val job: Deferred<Unit>, val askedAfresh: Boolean)
     /** Whether each Trackside server gets songs, and when that was asked. */
     private val offers = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, NewSongs>>()
     /** What each server's picks were made with: picks made before it got songs are made again. */
@@ -357,7 +363,7 @@ class ServerPicksService(
                 for (entry in entries) {
                     if (entry.status !is ServerStatus.Ready || before[entry.server.id] !is ServerStatus.Syncing) continue
                     val shown = walks[entry.server.id]?.shelves()
-                    if (shown == null || (shown.picks.isEmpty() && shown.suggested.isEmpty())) scope.launch { load(entry.server.id, force = true) }
+                    if (shown == null || (shown.picks.isEmpty() && shown.suggested.isEmpty())) scope.launch { load(entry.server.id, force = true, byYou = false) }
                 }
                 before = statuses
             }
@@ -389,9 +395,21 @@ class ServerPicksService(
      * scope, ends within [loadLimitMs] and always leaves the shelves settled: songs, nothing
      * found, or why the server couldn't be asked.
      */
-    override suspend fun load(serverId: String, force: Boolean) {
+    override suspend fun load(serverId: String, force: Boolean) = load(serverId, force, byYou = true)
+
+    /**
+     * [byYou] is false for the loads this service starts itself, such as the one once a server's
+     * songs arrive, which are forced only so that earlier picks don't stand in for them.
+     */
+    private suspend fun load(serverId: String, force: Boolean, byYou: Boolean) {
+        // A load you ask for afresh joins only another you asked for. Any other may have read the
+        // server before whatever made you ask again, so it's stopped and the server asked once
+        // more: one load's wait, not that one's and then another's.
+        val askedAfresh = force && byYou
+        val running = loads[serverId]?.takeIf { it.job.isActive }
+        if (askedAfresh && running != null && !running.askedAfresh) running.job.cancelAndJoin()
         val job = synchronized(loads) {
-            loads[serverId]?.takeIf { it.isActive } ?: scope.async(start = CoroutineStart.LAZY) {
+            loads[serverId]?.takeIf { it.job.isActive && (it.askedAfresh || !askedAfresh) }?.job ?: scope.async(start = CoroutineStart.LAZY) {
                 try {
                     loadNow(serverId, force)
                 } catch (error: CancellationException) {
@@ -404,12 +422,20 @@ class ServerPicksService(
                     if (_forYou.value[serverId]?.isFilling != false) publish(serverId, walks[serverId] ?: ServerForYou(emptyList(), PICKED, now()), filling = false)
                 }
             }.also { job ->
-                loads[serverId] = job
-                job.invokeOnCompletion { loads.remove(serverId, job) }
+                val load = Load(job, askedAfresh)
+                loads[serverId] = load
+                job.invokeOnCompletion { loads.remove(serverId, load) }
                 job.start()
             }
         }
-        job.await()
+        try {
+            job.await()
+        } catch (stopped: CancellationException) {
+            // The load was stopped for one asked for afresh: wait for that one instead, unless
+            // it's this caller that was cancelled.
+            currentCoroutineContext().ensureActive()
+            loads[serverId]?.takeIf { it.job.isActive }?.job?.await()
+        }
     }
 
     private suspend fun loadNow(serverId: String, force: Boolean) {

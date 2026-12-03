@@ -17,6 +17,7 @@ import com.luke.tracks.library.trackside.TracksideProof
 import com.luke.tracks.net.PinKey
 import com.luke.tracks.net.PinStore
 import com.luke.tracks.ui.play.ForYouShelfView
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -70,6 +71,9 @@ class RecommendationsLoadTest {
     /** A server from before the similar-songs fix finds nothing like a song. */
     private var findsSimilar = true
     private var slowMs = 0L
+    /** How long the first `/me/picks` is held, so a load is still under way when another starts. */
+    private var firstPicksHoldMs = 0L
+    private val picksAnswered = java.util.concurrent.atomic.AtomicInteger()
     /** Whether you've played anything yet. */
     private var listened = true
     /** Whether the server gets songs it doesn't have (`features.acquisition` in `/me`). */
@@ -115,6 +119,7 @@ class RecommendationsLoadTest {
             val path = url.encodedPath.removePrefix("/api/v1/")
             asked += path
             if (slowMs > 0 && path != "ping") Thread.sleep(slowMs)
+            if (path == "me/picks" && picksAnswered.getAndIncrement() == 0 && firstPicksHoldMs > 0) Thread.sleep(firstPicksHoldMs)
             return when {
                 path == "ping" -> {
                     val proof = TracksideProof.expected(TracksideProof.Key.Device(DEVICE, KEY), SERVER_UUID, base, url.queryParameter("challenge")!!)
@@ -377,6 +382,31 @@ class RecommendationsLoadTest {
         val state = settled(picks)
         assertEquals("$state", ForYouShelfView.Problem, ForYouShelfView.of(state, ForYouShelf.SUGGESTED))
         assertTrue(state.problem!!.startsWith("Couldn't reach Home."))
+    }
+
+    /**
+     * Pull to refresh while the load that started on its own is still waiting on the server:
+     * the server is asked again, rather than the refresh showing what that earlier load gets,
+     * and the refresh takes one load's time, not two.
+     */
+    @Test fun aForcedLoadAsksTheServerAgain(): Unit = runBlocking {
+        firstPicksHoldMs = 3_000
+        start(https = false)
+        val (library, picks) = picks()
+        withTimeout(15_000) { library.servers.entries.first { entries -> entries.any { it.status is ServerStatus.Ready } } }
+        withTimeout(10_000) { picks.servers.first { list -> list.any { it.id == server.id } } }
+        // The load that starts on its own is waiting for its picks.
+        withTimeout(10_000) { while (asked.count { it == "me/picks" } < 1) delay(20) }
+
+        val started = System.currentTimeMillis()
+        withTimeout(8_000 + 5_000) { picks.load(server.id, force = true) }
+        val took = System.currentTimeMillis() - started
+
+        assertEquals("asked again: $asked", 2, asked.count { it == "me/picks" })
+        assertTrue("one load's wait, not two: ${took}ms", took < 8_000 + 3_000)
+        val state = picks.forYou.value.getValue(server.id)
+        assertTrue("settled: $state", !state.isFilling)
+        assertTrue("shows what the second asking found: $state", state.shelves.picks.isNotEmpty())
     }
 
     private companion object {

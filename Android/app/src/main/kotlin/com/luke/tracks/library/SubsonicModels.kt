@@ -31,7 +31,10 @@ data class SubsonicServer(
     val deviceId: String? = null,
     /** Trackside: the version (ETag) of [addresses], to ask only for changes. */
     val addressesVersion: String? = null,
-    /** Certificates you chose to trust, by "host:port": SHA-256 of each, in hex. */
+    /**
+     * Certificates you chose to trust, by "host:port": SHA-256 of each, in hex. Up to
+     * [ServerPins.MAX] for one address, newest first and comma-separated ([ServerPins]).
+     */
     val pins: Map<String, String> = emptyMap(),
     /**
      * Subsonic: the network ([com.luke.tracks.net.NetworkIdentity]) it was added on, where its plain http addresses may carry the password's token when it has an https
@@ -202,5 +205,25 @@ sealed class SubsonicError(message: String) : Exception(message) {
     class Http(val status: Int) : SubsonicError("The server answered with an error.")
     class Unreachable(cause: Throwable) : SubsonicError("Couldn't reach the server. Check the address and that you're on the right network.") {
         init { initCause(cause) }
+    }
+}
+
+/**
+ * The certificates trusted for one "host:port", as [SubsonicServer.pins] keeps them. A name
+ * reached at both an IPv4 and an IPv6 address can show a different certificate at each, so
+ * trusting one mustn't forget the other, or each would ask again whenever the other answered.
+ * Only the newest [MAX] are kept: a certificate replaced since stays trusted only until
+ * another is.
+ */
+object ServerPins {
+    const val MAX = 2
+
+    fun fingerprints(value: String?): Set<String> =
+        value.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toCollection(LinkedHashSet())
+
+    /** [value] with [fingerprint] trusted too, first. */
+    fun adding(value: String?, fingerprint: String): String {
+        val kept = fingerprints(value).filter { com.luke.tracks.net.PinStore.normalize(it) != com.luke.tracks.net.PinStore.normalize(fingerprint) }
+        return (listOf(fingerprint) + kept).take(MAX).joinToString(",")
     }
 }

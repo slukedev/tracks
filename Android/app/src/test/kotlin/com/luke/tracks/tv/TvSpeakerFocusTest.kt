@@ -1,5 +1,6 @@
 package com.luke.tracks.tv
 
+import androidx.compose.runtime.collectAsState
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -88,8 +89,9 @@ class TvSpeakerFocusTest {
 
     @Composable
     private fun Player(onClose: () -> Unit) {
+        val state by local.state.collectAsState()
         TvNowPlayingSwitch(
-            state = local.state.value,
+            state = state,
             position = local.position,
             player = local,
             radio = null,

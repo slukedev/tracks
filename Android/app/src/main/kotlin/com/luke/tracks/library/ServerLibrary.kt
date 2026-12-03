@@ -305,7 +305,7 @@ class ServerLibrary(
      * certificate the system trusts.
      */
     private fun pinsOf(server: SubsonicServer): PinStore {
-        val confirmed = server.pins.mapNotNull { (key, fingerprint) -> PinKey.parse(key)?.let { it to setOf(fingerprint) } }.toMap()
+        val confirmed = server.pins.mapNotNull { (key, fingerprints) -> PinKey.parse(key)?.let { it to ServerPins.fingerprints(fingerprints) } }.toMap()
         val announced = HashMap<PinKey, MutableSet<String>>()
         server.addresses.forEach { address ->
             val url = address.url.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: return@forEach
@@ -315,7 +315,7 @@ class ServerLibrary(
     }
 
     private fun publishAddingPins() {
-        adding.pins.replaceAll(provisionalPins.mapValues { setOf(it.value) })
+        adding.pins.replaceAll(provisionalPins.mapValues { ServerPins.fingerprints(it.value) })
     }
 
     // MARK: Asking
@@ -358,14 +358,15 @@ class ServerLibrary(
 
     /** Trusts a certificate while adding a server; it's kept with the server once saved. */
     fun trustWhileAdding(refusal: CertificateNeedsTrust) {
-        provisionalPins[refusal.key] = refusal.fingerprint
+        provisionalPins.compute(refusal.key) { _, trusted -> ServerPins.adding(trusted, refusal.fingerprint) }
         publishAddingPins()
     }
 
     /** Trusts the certificate a saved server now presents, as you confirmed. */
     suspend fun trust(serverId: String, refusal: CertificateNeedsTrust) {
         val all = parse(settings.settings.first().subsonicServers)
-        val updated = all.map { if (it.id == serverId) it.copy(pins = it.pins + (refusal.key.toString() to refusal.fingerprint)) else it }
+        val key = refusal.key.toString()
+        val updated = all.map { if (it.id == serverId) it.copy(pins = it.pins + (key to ServerPins.adding(it.pins[key], refusal.fingerprint))) else it }
         syncedThisLaunch.remove(serverId)
         settings.update { it.copy(subsonicServers = encode(updated)) }
     }

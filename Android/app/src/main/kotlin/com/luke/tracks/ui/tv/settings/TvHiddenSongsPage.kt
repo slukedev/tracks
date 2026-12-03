@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -67,8 +68,10 @@ fun TvHiddenSongsContent(songs: List<HiddenSong>?, onHearAgain: (String) -> Unit
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp, top = 8.dp),
             )
-            else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { songs.forEachIndexed { i, song ->
-                val requester = requesters.getOrPut(song.identity) { FocusRequester() }
+            else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { songs.forEachIndexed { i, song -> key(song.identity) {
+                // Kept with its row as songs come and go; the map lets a row move focus to its neighbour.
+                val requester = remember { FocusRequester() }
+                requesters[song.identity] = requester
                 val focused = focusedKey == song.identity
                 TvListRow(
                     onClick = {
@@ -84,7 +87,7 @@ fun TvHiddenSongsContent(songs: List<HiddenSong>?, onHearAgain: (String) -> Unit
                         if (it.isFocused) focusedKey = song.identity else if (focusedKey == song.identity) focusedKey = null
                     },
                 )
-            } }
+            } } }
         }
     }
 }
