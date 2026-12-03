@@ -134,6 +134,35 @@ class PairingSecurityTest {
 
     private suspend fun saved() = ServerLibrary.parse(settings.settings.first().subsonicServers)
 
+    /**
+     * A name reached over IPv4 and IPv6 can show a different certificate at each. Trusting the
+     * second mustn't forget the first, or every connection to the other address asks again.
+     */
+    @Test fun trustingASecondCertificateForAnAddressKeepsTheFirst() = bounded {
+        val home = SubsonicServer(id = "home", name = "Home", url = "https://nas.local:4747", username = "luke", secret = "tsk_real", kind = ServerKind.Trackside)
+        settings.update { it.copy(subsonicServers = ServerLibrary.encode(listOf(home))) }
+        val library = library()
+        val key = com.luke.tracks.net.PinKey.of("nas.local", 4747)
+        val ipv4 = "a".repeat(64)
+        val ipv6 = "b".repeat(64)
+        library.trust("home", com.luke.tracks.net.CertificateNeedsTrust(key, ipv4, emptySet()))
+        library.trust("home", com.luke.tracks.net.CertificateNeedsTrust(key, ipv6, setOf(ipv4)))
+        assertEquals(setOf(ipv6, ipv4), ServerPins.fingerprints(saved().single().pins[key.toString()]))
+        // Trusting one already trusted changes nothing but its place.
+        library.trust("home", com.luke.tracks.net.CertificateNeedsTrust(key, ipv4.uppercase(), setOf(ipv6)))
+        assertEquals(listOf(ipv4.uppercase(), ipv6), ServerPins.fingerprints(saved().single().pins[key.toString()]).toList())
+        // A third pushes out the oldest: a replaced certificate doesn't stay trusted for good.
+        val renewed = "c".repeat(64)
+        library.trust("home", com.luke.tracks.net.CertificateNeedsTrust(key, renewed, setOf(ipv4, ipv6)))
+        assertEquals(listOf(renewed, ipv4.uppercase()), ServerPins.fingerprints(saved().single().pins[key.toString()]).toList())
+    }
+
+    @Test fun aSinglePinSavedBeforeStillReads() {
+        assertEquals(setOf("abc"), ServerPins.fingerprints("abc"))
+        assertEquals(emptySet<String>(), ServerPins.fingerprints(null))
+        assertEquals("def,abc", ServerPins.adding("abc", "def"))
+    }
+
     @Test fun aMaliciousLinkPinsNothingBeyondItsOwnServer() = bounded {
         val server = library().pair(link())
         assertEquals(EVIL, server.serverUuid)
