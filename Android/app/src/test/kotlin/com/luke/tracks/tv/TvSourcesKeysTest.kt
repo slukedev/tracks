@@ -1,5 +1,6 @@
 package com.luke.tracks.tv
 
+import androidx.compose.runtime.remember
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -68,9 +69,9 @@ class TvSourcesKeysTest {
         compose.mainClock.autoAdvance = false
         val store = TvFocusStore().apply { requestClaim("") }
         compose.setContent {
-            var order by mutableStateOf(sources.map { PlayFromPlace.From(it.id) as PlayFromPlace } + extra.keys)
-            var selection by mutableStateOf<SourceSelection>(SourceSelection.All)
-            var getOn by mutableStateOf(get)
+            var order by remember { mutableStateOf(sources.map { PlayFromPlace.From(it.id) as PlayFromPlace } + extra.keys) }
+            var selection by remember { mutableStateOf<SourceSelection>(SourceSelection.All) }
+            var getOn by remember { mutableStateOf(get) }
             TvTracksTheme(dark = true, dynamic = false, seed = TracksBrand) {
                 CompositionLocalProvider(LocalTvFocusStore provides store) {
                     val page = @Composable {

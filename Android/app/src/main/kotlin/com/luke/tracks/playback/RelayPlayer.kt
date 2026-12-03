@@ -1,3 +1,7 @@
+// Media3's player and session APIs that Tracks builds on (forwarding players, custom layouts,
+// the cache) are marked unstable; this file uses them knowingly.
+@file:androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+
 package com.luke.tracks.playback
 
 import android.content.Context

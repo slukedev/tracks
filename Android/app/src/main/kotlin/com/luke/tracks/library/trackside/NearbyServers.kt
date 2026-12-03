@@ -70,7 +70,8 @@ class NearbyServers(context: Context) {
 
             override fun onServiceLost(info: NsdServiceInfo) {
                 servers.remove(info.serviceName)
-                callbacks.remove(info.serviceName)?.let { runCatching { manager.unregisterServiceInfoCallback(it) } }
+                // Callbacks are only registered on Android 14 and later (see onServiceFound).
+                if (Build.VERSION.SDK_INT >= 34) callbacks.remove(info.serviceName)?.let { runCatching { manager.unregisterServiceInfoCallback(it) } }
                 publish()
             }
         }

@@ -50,8 +50,9 @@ class SongMenuScreenshots(dark: Boolean) : ScreenshotTest(dark) {
         val found = FakeServerPicks(library).forYou.value.values.first().shelves.suggested.first { library.find(it.identity) == null }
         val stream = PlayableSong("subsonic:s1:${found.id}", Uri.parse("http://192.168.1.20:4533/rest/stream"), found.title, found.artist, found.album, null, 240_000, found.identity)
         val song = SongRef(found.identity, found.title, found.artist, found.album, null, null, stream)
+        val index = library.index.value
         snap("song-menu") {
-            Sheet { SongActionsPreview(song, rememberPlayActions(), songLinks(song, library.index.value, ServerSong("s1", found)), onAdd = {}) }
+            Sheet { SongActionsPreview(song, rememberPlayActions(), songLinks(song, index, ServerSong("s1", found)), onAdd = {}) }
         }
     }
 
@@ -61,8 +62,9 @@ class SongMenuScreenshots(dark: Boolean) : ScreenshotTest(dark) {
         val library = SampleLibrary().also { graph.library = it }
         val play = com.luke.tracks.data.SampleData.plays().first { library.find(uniffi.tracks_engine.songIdentity(it.title, it.artistName)) == null && it.albumTitle != null }
         val song = SongRef(uniffi.tracks_engine.songIdentity(play.title, play.artistName), play.title, play.artistName, play.albumTitle, null, 14, null)
+        val index = library.index.value
         snap("song-menu-elsewhere") {
-            Sheet { SongActionsPreview(song, rememberPlayActions(), songLinks(song, library.index.value)) }
+            Sheet { SongActionsPreview(song, rememberPlayActions(), songLinks(song, index)) }
         }
     }
 

@@ -128,7 +128,7 @@ fun TvNowPlayingScreen(onClose: () -> Unit) {
     val player = graph.player
     // Everything but the keep ring's progress, which moves every second and isn't shown here.
     val state by remember(player) { player.state.map { it.copy(keepProgress = 0f, positionMs = 0) }.distinctUntilChanged() }
-        .collectAsStateWithLifecycle(player.state.value.copy(keepProgress = 0f, positionMs = 0))
+        .collectAsStateWithLifecycle(remember(player) { player.state.value.copy(keepProgress = 0f, positionMs = 0) })
     val radio by graph.radio.state.collectAsStateWithLifecycle()
     val identity = state.current?.identity
     val marks by remember(identity) {

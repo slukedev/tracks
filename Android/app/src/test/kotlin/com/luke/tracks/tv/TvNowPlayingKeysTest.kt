@@ -42,10 +42,11 @@ class TvNowPlayingKeysTest {
         player = FakePlayer(playerState(playing = playing), positionMs = 60_000)
         compose.mainClock.autoAdvance = false
         val store = TvFocusStore().apply { requestClaim("") }
+        val state = player.state.value
         compose.setContent {
             TvTracksTheme(dark = true, dynamic = false, seed = TracksBrand) {
                 CompositionLocalProvider(LocalTvFocusStore provides store) {
-                    TvNowPlaying(player.state.value, player.position, player, radio = null, marks = SongMarks(false, false), onLike = {}, onHearLess = { _, _ -> }, onClose = {})
+                    TvNowPlaying(state, player.position, player, radio = null, marks = SongMarks(false, false), onLike = {}, onHearLess = { _, _ -> }, onClose = {})
                 }
             }
         }

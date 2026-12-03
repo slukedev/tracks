@@ -152,7 +152,7 @@ fun rememberLibraryIndex(): State<LibraryIndex> {
 fun rememberCurrentMediaId(): State<String?> {
     val player = LocalContext.current.graph.player
     val flow = remember(player) { player.state.map { it.current?.mediaId }.distinctUntilChanged() }
-    return flow.collectAsStateWithLifecycle(player.state.value.current?.mediaId)
+    return flow.collectAsStateWithLifecycle(remember(player) { player.state.value.current?.mediaId })
 }
 
 /** A mix's cover for TV: four of its albums, each decoded small, in the mix's own colors. */

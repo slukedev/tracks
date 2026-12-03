@@ -124,7 +124,7 @@ fun TvShell(navigator: TvNavigator, playerState: StateFlow<PlayerState> = LocalC
     // Only what the rail shows, so playback ticks don't recompose the frame.
     val nowPlaying by remember(playerState) {
         playerState.map { NowPlaying(it.current, it.isPlaying) }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(NowPlaying(playerState.value.current, playerState.value.isPlaying))
+    }.collectAsStateWithLifecycle(remember(playerState) { NowPlaying(playerState.value.current, playerState.value.isPlaying) })
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val railFocused = drawer.currentValue == DrawerValue.Open
     val railItems = remember { TvDestination.entries.associateWith { FocusRequester() } }

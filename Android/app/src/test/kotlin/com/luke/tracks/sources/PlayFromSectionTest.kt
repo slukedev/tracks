@@ -1,5 +1,6 @@
 package com.luke.tracks.sources
 
+import androidx.compose.runtime.remember
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -39,8 +40,8 @@ class PlayFromSectionTest {
 
     private fun show() {
         compose.setContent {
-            var order by mutableStateOf(listOf<PlayFromPlace>(PlayFromPlace.From(FakeSources.home.id), apple, PlayFromPlace.Get))
-            var getOn by mutableStateOf(true)
+            var order by remember { mutableStateOf(listOf<PlayFromPlace>(PlayFromPlace.From(FakeSources.home.id), apple, PlayFromPlace.Get)) }
+            var getOn by remember { mutableStateOf(true) }
             val names = mapOf(PlayFromPlace.From(FakeSources.home.id) to "Home", apple to "Apple Music", PlayFromPlace.Get to "Get")
             TracksTheme(dark = false, dynamic = false, seed = TracksBrand) {
                 CompositionLocalProvider(LocalNavigator provides Navigator()) {
