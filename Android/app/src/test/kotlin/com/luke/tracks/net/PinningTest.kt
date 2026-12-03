@@ -29,6 +29,17 @@ class PinDecisionTest {
         assertEquals(PinDecision.Unknown("aa"), PinDecision.of(emptySet(), "aa") { false })
     }
 
+    @Test fun aRefusalAtOneOfAnAddresssIpsIsFoundBehindTheLastAttemptsError() {
+        // OkHttp tries each IP of a name and throws the last attempt's error, keeping the earlier
+        // ones as suppressed: the certificate refused at the first is still what to ask about.
+        val refusal = CertificateNeedsTrust(PinKey.of("nas.local", 4747), "aa", emptySet())
+        val tls = javax.net.ssl.SSLHandshakeException("refused").apply { initCause(refusal) }
+        val last = java.net.ConnectException("Failed to connect to nas.local/[fd00::20]:4747")
+        last.addSuppressed(tls)
+        assertEquals(refusal, IOException(last).certificateNeedingTrust())
+        assertEquals(null, java.net.ConnectException("refused").certificateNeedingTrust())
+    }
+
     @Test fun fingerprintsCompareWhateverWayTheyAreWritten() {
         val store = PinStore()
         store.replaceAll(mapOf(PinKey.of("NAS.local", 443) to setOf("AB:CD:EF")))
