@@ -326,7 +326,10 @@ class ServerPicksService(
     private var randomFound = emptyList<ServerSong>()
     private var failuresInARow = 0
     /** Each server's first load, run here so a shelf scrolled away or a tab left doesn't end it. */
-    private val loads = java.util.concurrent.ConcurrentHashMap<String, Deferred<Unit>>()
+    private val loads = java.util.concurrent.ConcurrentHashMap<String, Load>()
+
+    /** A load under way, and whether it was asked for afresh. */
+    private class Load(val job: Deferred<Unit>, val forced: Boolean)
     /** Whether each Trackside server gets songs, and when that was asked. */
     private val offers = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, NewSongs>>()
     /** What each server's picks were made with: picks made before it got songs are made again. */
@@ -390,8 +393,13 @@ class ServerPicksService(
      * found, or why the server couldn't be asked.
      */
     override suspend fun load(serverId: String, force: Boolean) {
+        // A load asked for afresh joins only one that was too: one started earlier on its own
+        // may have read the server before whatever made you ask again, so it's let finish, and
+        // the server is asked once more after it.
+        val running = loads[serverId]?.takeIf { it.job.isActive }
+        if (force && running != null && !running.forced) running.job.join()
         val job = synchronized(loads) {
-            loads[serverId]?.takeIf { it.isActive } ?: scope.async(start = CoroutineStart.LAZY) {
+            loads[serverId]?.takeIf { it.job.isActive && (it.forced || !force) }?.job ?: scope.async(start = CoroutineStart.LAZY) {
                 try {
                     loadNow(serverId, force)
                 } catch (error: CancellationException) {
@@ -404,8 +412,9 @@ class ServerPicksService(
                     if (_forYou.value[serverId]?.isFilling != false) publish(serverId, walks[serverId] ?: ServerForYou(emptyList(), PICKED, now()), filling = false)
                 }
             }.also { job ->
-                loads[serverId] = job
-                job.invokeOnCompletion { loads.remove(serverId, job) }
+                val load = Load(job, force)
+                loads[serverId] = load
+                job.invokeOnCompletion { loads.remove(serverId, load) }
                 job.start()
             }
         }
